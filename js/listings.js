@@ -504,6 +504,15 @@ async function saveListing(directorySlug, listingId) {
       transaction.update(docRef, { listings: listings, lastEditedAt: now });
     });
 
+    // 🧠 REBUILD SEMANTIC INDEX AFTER SAVING LISTING
+    try {
+      const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+      await indexFn();
+      console.log('✅ Semantic index updated after listing save');
+    } catch (e) {
+      console.error('Index rebuild failed:', e);
+    }
+
     // Go back to directory edit view after saving
     editDirectory(directorySlug);
   } catch (error) {
@@ -523,5 +532,15 @@ function deleteListing(directorySlug, listingId) {
       storage.ref('directories/' + directorySlug + '/' + listing.slug).listAll().then(res => { res.items.forEach(item => item.delete()); });
     }
     transaction.update(docRef, { listings: listings, lastEditedAt: new Date().toISOString() });
-  }).then(() => editDirectory(directorySlug));
+  }).then(async () => {
+    // 🧠 REBUILD SEMANTIC INDEX AFTER DELETING LISTING
+    try {
+      const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+      await indexFn();
+      console.log('✅ Semantic index updated after listing delete');
+    } catch (e) {
+      console.error('Index rebuild failed:', e);
+    }
+    editDirectory(directorySlug);
+  });
 }

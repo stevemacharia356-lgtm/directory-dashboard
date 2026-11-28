@@ -1,12 +1,28 @@
+// Helper function to rebuild the AI Semantic Index
+async function autoRebuildIndex() {
+  try {
+    const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+    await indexFn();
+    console.log('✅ Semantic index rebuilt successfully');
+  } catch (error) {
+    console.error('❌ Failed to rebuild semantic index:', error);
+  }
+}
+
 // Trigger manual publish via Cloud Function
 async function triggerPublish(btnElement) {
   const btn = btnElement || document.querySelector('.btn-primary');
   if (btn) { btn.disabled = true; btn.textContent = 'Publishing...'; }
 
   try {
+    // 1. Rebuild the AI Brain first
+    await autoRebuildIndex();
+
+    // 2. Trigger the GitHub Build
     const triggerFn = functions.httpsCallable('triggerPublish');
-    const result = await triggerFn();
-    btn.textContent = '✓ Build Triggered';
+    await triggerFn();
+    
+    btn.textContent = '✓ Build & AI Index Triggered';
     setTimeout(() => { btn.textContent = '🚀 Publish All Changes'; btn.disabled = false; }, 3000);
   } catch (error) {
     console.error('Publish failed:', error);

@@ -1,6 +1,17 @@
 // Global state
 let activeTab = 'published';
 
+// Helper function to rebuild the AI Semantic Index
+async function autoRebuildIndex() {
+  try {
+    const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+    await indexFn();
+    console.log('✅ Semantic index rebuilt successfully');
+  } catch (error) {
+    console.error('❌ Failed to rebuild semantic index:', error);
+  }
+}
+
 // Load directory list with Published/Drafts tabs
 function loadDirectoryList() {
   const content = document.getElementById('content');
@@ -189,6 +200,10 @@ async function saveDirectory(status) {
     }
 
     await docRef.set(data);
+    
+    // Rebuild Index since a new directory was created
+    await autoRebuildIndex();
+    
     activeTab = status === 'draft' ? 'drafts' : 'published';
     loadDirectoryList();
   } catch (error) {
@@ -278,6 +293,7 @@ async function updateDirectory(slug) {
       } catch (error) { console.error('Hero image upload failed:', error); }
     }
     await db.collection('directories').doc(slug).update(updates);
+    await autoRebuildIndex(); // Rebuild index on update
     loadDirectoryList();
   } catch (error) {
     console.error('Update failed:', error);
@@ -285,20 +301,40 @@ async function updateDirectory(slug) {
   }
 }
 
-function changeDirectoryStatus(slug, newStatus) {
+async function changeDirectoryStatus(slug, newStatus) {
   const btn = document.getElementById(newStatus === 'published' ? 'btnPubNow' : 'btnUnpub');
   if (btn) { btn.disabled = true; btn.textContent = 'Processing...'; }
-  activeTab = newStatus === 'draft' ? 'drafts' : 'published';
-  db.collection('directories').doc(slug).update({ status: newStatus, lastEditedAt: new Date().toISOString() }).then(() => loadDirectoryList()).catch(error => { console.error(error); if (btn) { btn.disabled = false; btn.textContent = newStatus === 'published' ? 'Publish Now' : 'Unpublish'; } });
+  
+  try {
+    await db.collection('directories').doc(slug).update({ status: newStatus, lastEditedAt: new Date().toISOString() });
+    await autoRebuildIndex(); // Rebuild index on status change
+    activeTab = newStatus === 'draft' ? 'drafts' : 'published';
+    loadDirectoryList();
+  } catch (error) {
+    console.error(error);
+    if (btn) { btn.disabled = false; btn.textContent = newStatus === 'published' ? 'Publish Now' : 'Unpublish'; }
+  }
 }
 
-function deleteDirectory(slug, btn) {
+async function deleteDirectory(slug, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Deleting...'; }
-  storage.ref('directories/' + slug).listAll().then(res => {
+  try {
+    // Delete images from storage
+    const res = await storage.ref('directories/' + slug).listAll();
     res.items.forEach(item => item.delete());
     res.prefixes.forEach(prefix => prefix.listAll().then(r => r.items.forEach(i => i.delete())));
-  });
-  db.collection('directories').doc(slug).delete().then(() => loadDirectoryList()).catch(error => { console.error(error); if (btn) { btn.disabled = false; btn.textContent = 'Delete'; } });
+    
+    // Delete document
+    await db.collection('directories').doc(slug).delete();
+    
+    // Rebuild index after deletion
+    await autoRebuildIndex();
+    
+    loadDirectoryList();
+  } catch (error) {
+    console.error(error);
+    if (btn) { btn.disabled = false; btn.textContent = 'Delete'; }
+  }
 }
 
 function addGlobalFaqRow() {
