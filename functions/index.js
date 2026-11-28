@@ -8,49 +8,26 @@ const fs = require('fs');
 admin.initializeApp();
 
 // ============================================
-// DEEPSEEK FALLBACK HELPER
+// AI HELPERS (DEEPSEEK PRIMARY, GEMINI FALLBACK)
 // ============================================
+
 async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType = null) {
   const deepseekKey = process.env.DEEPSEEK_API_KEY || functions.config().deepseek?.key;
-  if (!deepseekKey) {
-    throw new Error('DeepSeek API key not configured.');
-  }
+  if (!deepseekKey) throw new Error('DeepSeek API key not configured.');
 
   let messages = [];
-  
   if (base64Image && mimeType) {
-    messages = [
-      {
-        role: "user",
-        content: [
-          { type: "text", text: prompt },
-          { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64Image}` } }
-        ]
-      }
-    ];
+    messages = [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64Image}` } }] }];
   } else {
-    messages = [
-      { role: "system", content: "You are a helpful assistant." },
-      { role: "user", content: prompt }
-    ];
+    messages = [{ role: "system", content: "You are a helpful assistant." }, { role: "user", content: prompt }];
   }
 
-  const body = {
-    model: "deepseek-flash",
-    messages: messages,
-    temperature: 0.7,
-  };
-
-  if (isJson) {
-    body.response_format = { type: "json_object" };
-  }
+  const body = { model: "deepseek-flash", messages: messages, temperature: 0.3 };
+  if (isJson) body.response_format = { type: "json_object" };
 
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${deepseekKey}`
-    },
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${deepseekKey}` },
     body: JSON.stringify(body)
   });
 
@@ -63,13 +40,40 @@ async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType
   return result.choices[0].message.content || '';
 }
 
+async function callGemini(prompt, isJson = false, base64Image = null, mimeType = null) {
+  const apiKey = functions.config().gemini.key;
+  let parts = [{ text: prompt }];
+  if (base64Image && mimeType) parts.push({ inlineData: { mimeType: mimeType, data: base64Image } });
+
+  const body = { contents: [{ parts: parts }] };
+  if (isJson) body.generationConfig = { responseMimeType: "application/json" };
+
+  let response;
+  let retries = 3;
+  while (retries > 0) {
+    try {
+      response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      if (response.ok) break;
+      if (response.status === 503) { retries--; if (retries > 0) await new Promise(r => setTimeout(r, 2000)); continue; }
+      break;
+    } catch (err) {
+      retries--; if (retries === 0) throw err;
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+  if (!response || !response.ok) throw new Error('Gemini failed');
+  const result = await response.json();
+  return result.candidates?.[0]?.content?.parts?.[0]?.text || '';
+}
+
 // ============================================
 // IMAGE PROCESSING
 // ============================================
 exports.processImage = functions.storage.object().onFinalize(async (object) => {
   const filePath = object.name;
   const contentType = object.contentType;
-
   if (!contentType || !contentType.startsWith('image/')) return;
   if (!filePath.includes('-raw.')) return;
 
@@ -87,7 +91,6 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
     const listingSlug = filePath.split('/')[2];
     const docRef = admin.firestore().collection('directories').doc(dirSlug);
     const doc = await docRef.get();
-    
     if (!doc.exists) return;
 
     const statusField = filePath.includes('/hero-') ? 'heroImageStatus' : 'thumbnailStatus';
@@ -105,16 +108,8 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
     }
 
     await bucket.file(filePath).download({ destination: tempInputPath });
-    await sharp(tempInputPath)
-      .resize(800)
-      .webp({ quality: 80 })
-      .toFile(tempOutputPath);
-
-    await bucket.upload(tempOutputPath, {
-      destination: outputPath,
-      metadata: { contentType: 'image/webp' }
-    });
-
+    await sharp(tempInputPath).resize(800).webp({ quality: 80 }).toFile(tempOutputPath);
+    await bucket.upload(tempOutputPath, { destination: outputPath, metadata: { contentType: 'image/webp' } });
     await bucket.file(filePath).delete();
 
     const encodedPath = encodeURIComponent(outputPath);
@@ -131,18 +126,13 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
         await docRef.update({ listings: listings2 });
       }
     } else {
-      await docRef.update({ 
-        [statusField]: 'ready',
-        heroImage: url
-      });
+      await docRef.update({ [statusField]: 'ready', heroImage: url });
     }
 
     fs.unlinkSync(tempInputPath);
     fs.unlinkSync(tempOutputPath);
-
   } catch (error) {
     console.error('Image processing failed:', error);
-    
     const dirSlug = filePath.split('/')[1];
     const listingSlug = filePath.split('/')[2];
     const docRef = admin.firestore().collection('directories').doc(dirSlug);
@@ -164,229 +154,229 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
 });
 
 exports.triggerPublish = functions.https.onCall(async (data, context) => {
-  if (!context.auth) {
-    throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-  }
-
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   const githubToken = functions.config().github.token;
-  if (!githubToken) {
-    throw new functions.https.HttpsError('internal', 'GitHub token not configured.');
-  }
+  if (!githubToken) throw new functions.https.HttpsError('internal', 'GitHub token not configured.');
 
   try {
     const response = await fetch('https://api.github.com/repos/stevemacharia356-lgtm/directory-engine/dispatches', {
       method: 'POST',
-      headers: {
-        'Authorization': `token ${githubToken}`,
-        'Accept': 'application/vnd.github+json',
-        'Content-Type': 'application/json'
-      },
+      headers: { 'Authorization': `token ${githubToken}`, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ event_type: 'manual-deploy' })
     });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API responded with ${response.status}`);
-    }
-
+    if (!response.ok) throw new Error(`GitHub API responded with ${response.status}`);
     return { success: true };
   } catch (error) {
-    console.error('Publish trigger failed:', error);
     throw new functions.https.HttpsError('internal', error.message);
   }
 });
 
 // ============================================
-// AI FUNCTIONS (GEMINI -> DEEPSEEK FALLBACK)
+// SEMANTIC INDEX BUILDER (THE "BRAIN" FILE)
+// ============================================
+exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
+
+  try {
+    const dirsSnapshot = await admin.firestore().collection('directories').get();
+    const index = [];
+
+    dirsSnapshot.forEach(doc => {
+      const d = doc.data();
+      if (d.status === 'published' && d.listings && d.listings.length > 0) {
+        const amenities = new Set();
+        let minPrice = Infinity;
+        
+        d.listings.forEach(l => {
+          if (l.priceNumeric > 0 && l.priceNumeric < minPrice) minPrice = l.priceNumeric;
+          if (l.nicheSpecific) {
+            Object.values(l.nicheSpecific).forEach(val => {
+              if (Array.isArray(val)) val.forEach(v => amenities.add(v));
+              else if (typeof val === 'string' && val.length < 30) amenities.add(val);
+            });
+          }
+        });
+
+        index.push({
+          slug: d.directory || doc.id,
+          niche: d.nicheDisplay,
+          location: d.locationDisplay,
+          count: d.listings.length,
+          minPrice: minPrice === Infinity ? 0 : minPrice,
+          amenities: Array.from(amenities).slice(0, 15),
+          url: `/${d.directory || doc.id}/`
+        });
+      }
+    });
+
+    await admin.firestore().collection('system').doc('semantic_index').set({
+      data: JSON.stringify(index),
+      lastUpdated: new Date().toISOString(),
+      totalDirectories: index.length
+    });
+
+    return { success: true, count: index.length };
+  } catch (error) {
+    console.error('Index rebuild failed:', error);
+    throw new functions.https.HttpsError('internal', error.message);
+  }
+});
+
+// ============================================
+// AI FUNCTIONS
 // ============================================
 
 exports.getNicheFields = functions.https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-  
-  const apiKey = functions.config().gemini.key;
   const { nicheName } = data;
-  if (!nicheName) throw new functions.https.HttpsError('invalid-argument', 'Niche name is required.');
-
-  const prompt = 'You are an expert directory content strategist for Kenyan businesses. A user wants to create a directory listing for a "' + nicheName + '" business. Generate a list of 6-8 essential fields that should be collected for this type of business. For each field, specify: fieldName (camelCase), label (human-readable), inputType (text, number, dropdown, or checkbox-group), required (true/false), and options (array of strings for dropdown or checkbox-group, empty for text/number).\n\nCRITICAL RULES:\n1. NEVER include location, county, town, or address fields. The location is already known from the directory.\n2. NEVER use "toggle" input type. Use "checkbox-group" instead so users can just select what applies.\n3. NEVER include "Other" as a dropdown option.\n4. Do NOT create fields for obvious negative questions (like "Emergency services available?"). Instead, create a positive checkbox-group field (like "Services Offered") and include "Emergency Services" as one of the options.\n5. NEVER include "Price", "Price Category", "Cost", or "Rates" fields. The dashboard already handles pricing globally for all listings.\n\nIMPORTANT: Return ONLY valid JSON in this format:\n[{"fieldName":"example","label":"Example Label","inputType":"text","required":true,"options":[]}]\n\nDo NOT include markdown, comments, or any text before or after the JSON.';
+  const prompt = `You are an expert directory content strategist for Kenyan businesses. A user wants to create a directory listing for a "${nicheName}" business. Generate a list of 6-8 essential fields that should be collected for this type of business. For each field, specify: fieldName (camelCase), label (human-readable), inputType (text, number, dropdown, or checkbox-group), required (true/false), and options (array of strings for dropdown or checkbox-group, empty for text/number).\n\nCRITICAL RULES:\n1. NEVER include location, county, town, or address fields.\n2. NEVER use "toggle" input type.\n3. NEVER include "Other" as a dropdown option.\n4. Do NOT create negative questions. Create a positive checkbox-group instead.\n5. NEVER include Price fields.\n\nIMPORTANT: Return ONLY valid JSON in this format:\n[{"fieldName":"example","label":"Example Label","inputType":"text","required":true,"options":[]}]`;
 
   let text = '';
-  try {
-    let response;
-    let retries = 3;
-    while (retries > 0) {
-      try {
-        response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-        });
-        if (response.ok) break; 
-        if (response.status === 503) { retries--; if (retries > 0) await new Promise(r => setTimeout(r, 2000)); continue; }
-        break; 
-      } catch (err) {
-        retries--; if (retries === 0) throw err;
-        await new Promise(r => setTimeout(r, 2000));
-      }
-    }
-    if (!response || !response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, true);
-  }
-
+  try { text = await callGemini(prompt, true); } catch (e) { text = await callDeepSeek(prompt, true); }
   try {
     const jsonMatch = text.match(/\[[\s\S]*\]/);
-    if (!jsonMatch) throw new Error('Failed to parse JSON output');
+    if (!jsonMatch) throw new Error('Failed to parse JSON');
     return { fields: JSON.parse(jsonMatch[0]) };
-  } catch (error) {
-    console.error('Niche fields generation failed:', error);
-    throw new functions.https.HttpsError('internal', error.message);
-  }
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
 exports.generateLocationDescription = functions.https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-
-  const apiKey = functions.config().gemini.key;
   const { locationName, county, subCounty, niche } = data;
-  if (!locationName || !niche) throw new functions.https.HttpsError('invalid-argument', 'Location name and niche are required.');
-
-  const prompt = 'You are an expert Kenyan local guide. Write a location description for "' + locationName + '" in ' + (subCounty || '') + ', ' + (county || '') + ' Kenya. This description will appear on a directory page for "' + niche + '" businesses. Focus on what makes this location relevant for ' + niche + ' customers. Include local context — transportation, landmarks, community feel. Use third person. No markdown. No exclamation points. Write naturally as a knowledgeable local guide.\n\nCRITICAL RULES:\n1. MAXIMUM 100 words. Do NOT go over 100 words.\n2. You MUST break the text into exactly 2 short paragraphs using two line breaks (\\n\\n).\n3. The first paragraph should focus on the town and its accessibility.\n4. The second paragraph should focus on the specific vibe of the location regarding the ' + niche + ' businesses.\n5. Do not write a wall of text.';
+  const prompt = `You are an expert Kenyan local guide. Write a location description for "${locationName}" in ${subCounty || ''}, ${county || ''} Kenya. This description will appear on a directory page for "${niche}" businesses. Focus on what makes this location relevant for ${niche} customers. Include local context — transportation, landmarks, community feel. Use third person. No markdown. No exclamation points.\n\nCRITICAL RULES:\n1. MAXIMUM 100 words.\n2. Break into exactly 2 short paragraphs using two line breaks (\\n\\n).\n3. Paragraph 1: Town and accessibility. Paragraph 2: Vibe for ${niche}.`;
 
   let text = '';
-  try {
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-    });
-    if (!response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, false);
-  }
-
+  try { text = await callGemini(prompt); } catch (e) { text = await callDeepSeek(prompt); }
   return { description: text.trim() };
 });
 
 exports.generateBusinessSummary = functions.https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-
-  const apiKey = functions.config().gemini.key;
   const { listingData } = data;
-  if (!listingData || !listingData.name) throw new functions.https.HttpsError('invalid-argument', 'Listing data is required.');
-
-  const prompt = 'You are an expert Kenyan business writer following Google\'s E-E-A-T guidelines. Write a concise 60-100 word summary for "' + listingData.name + '", a "' + (listingData.niche || 'business') + '" business located in "' + (listingData.location || 'Kenya') + '". Use ONLY these details:\n' + JSON.stringify(listingData, null, 2) + '\n\nRULES:\n- First sentence must include business name, niche, and location naturally.\n- Write in third person. No "I", "me", "we", "our".\n- No markdown. No exclamation points.\n- No invented facts. Use only provided details.\n- Mention key services or features from the details provided.\n- End with a practical reason to visit or contact.\n- Keep under 100 words.';
+  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.`;
 
   let text = '';
-  try {
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-    });
-    if (!response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, false);
-  }
-
+  try { text = await callGemini(prompt); } catch (e) { text = await callDeepSeek(prompt); }
   return { summary: text.trim() };
 });
 
 exports.generateBlog = functions.https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-
-  const apiKey = functions.config().gemini.key;
   const { listingData } = data;
-  if (!listingData || !listingData.name) throw new functions.https.HttpsError('invalid-argument', 'Listing data is required.');
-
   const keyword = listingData.targetKeyword || '';
   const standout = listingData.standoutFeature || '';
   const ownerStory = listingData.ownerStory || '';
   const niche = listingData.priceCategory || listingData.niche || 'business';
 
-  const prompt = 'You are an expert local SEO copywriter and directory content strategist specializing in Kenyan local business reviews. Your sole purpose is to generate highly authoritative, helpful, human-first directory blog posts that dominate Google\'s E-E-A-T ranking guidelines.\n\nYou will be provided with specific local business details from a dashboard form. You must weave these details naturally into a compelling article without sounding robotic, mechanical, or repetitive.\n\nCRITICAL OUTPUT FORMATTING RULES:\n1. Separate output into exactly three clearly labeled sections: [BLOG TITLE], [BLOG EXCERPT], and [BLOG BODY].\n2. [BLOG TITLE]: Single, punchy, SEO-optimized title that MUST include the target keyword.\n3. [BLOG EXCERPT]: Brief, engaging 2-to-3 sentence summary under 160 characters. No markdown.\n4. [BLOG BODY]: Main article in clean Markdown (## for subheadings). Target 400-600 words.\n\nKEYWORD RULES:\n- The target keyword is "' + keyword + '". Use it naturally in the title, within the first 100 words, and once in a subheading. Do not stuff.\n\nSTANDOUT FEATURE RULES:\n- The standout feature is "' + standout + '". Anchor the article around this — make it the primary reason this business serves the community.\n\nOWNER STORY RULES:\n- The owner story is "' + ownerStory + '". Weave this into the narrative naturally as a human element. If empty, skip.\n\nNICHE TONE RULES:\n- This is a "' + niche + '" business. Match the tone accordingly.\n- Health/Medical/Clinic/Hospital: Professional, authoritative, factual. Reference services and qualifications. Never give medical advice. Calm and reassuring tone.\n- School/Education/College: Informative, institutional, community-focused. Reference curriculum and facilities. Trust-building tone.\n- Financial/Legal: Formal, precise, trustworthy. Reference compliance and credentials.\n- Guesthouse/Hotel/Apartment: Warm, descriptive, experience-driven. Use sensory details.\n- Nightclub/Bar/Restaurant: Energetic, exciting, experience-focused. Reference music, atmosphere, food, events.\n- Supermarket/Shop/Retail: Practical, value-focused, factual. Reference products, prices, convenience.\n- Salon/Gym/Car Wash/Service: Personal, experience-driven, results-focused. Reference skills, equipment, transformations.\n\nANTI-ROBOTIC RULES:\n- Write in third person as an experienced local guide. Never use "I", "me", "my", "we", "our". Use phrases like "Visitors will find", "The guesthouse offers", "Located near", "Guests can expect".\n- Use Kenyan context: matatu stages, boda boda shades, chai, M-Pesa.\n- Rely strictly on facts provided. No invented statistics or names.\n- Be honest. Mention minor drawbacks.\n- End with a practical verdict.\n- Do NOT use phrases: "look no further", "nestled in the heart of", "testament to", "moreover", "furthermore", "delve", "in conclusion".\n- No exclamation points.\n\nUNIQUENESS RULES:\n- Every article must feel distinct.\n- Vary structure based on standout feature, landmarks, and owner story.\n- Match structure to niche.\n\nBUSINESS DETAILS:\n' + JSON.stringify(listingData, null, 2) + '\n\nGenerate the blog now. Output ONLY the three sections with their labels.';
+  const fullPrompt = `You are an expert local SEO copywriter and directory content strategist specializing in Kenyan local business reviews. Generate highly authoritative, helpful, human-first directory blog posts.\n\nCRITICAL OUTPUT FORMATTING RULES:\n1. Separate output into exactly three clearly labeled sections: [BLOG TITLE], [BLOG EXCERPT], and [BLOG BODY].\n2. [BLOG TITLE]: Punchy, SEO-optimized title with target keyword.\n3. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n4. [BLOG BODY]: Clean Markdown (## for subheadings). Target 400-600 words.\n\nKEYWORD RULES: Target keyword is "${keyword}". Use naturally.\nSTANDOUT FEATURE: Anchor around "${standout}".\nOWNER STORY: Weave in "${ownerStory}".\nNICHE TONE: This is a "${niche}" business. Match tone accordingly.\nANTI-ROBOTIC: Third person. Kenyan context (matatu, boda boda, M-Pesa). Honest. No exclamation points. No "nestled in the heart of".\n\nBUSINESS DETAILS:\n${JSON.stringify(listingData, null, 2)}\n\nOutput ONLY the three sections.`;
 
   let text = '';
-  try {
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-    });
-    if (!response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, false);
-  }
+  try { text = await callGemini(fullPrompt); } catch (e) { text = await callDeepSeek(fullPrompt); }
 
   try {
     const titleMatch = text.match(/\[BLOG TITLE\]\s*([\s\S]*?)(?=\[BLOG EXCERPT\])/i);
     const excerptMatch = text.match(/\[BLOG EXCERPT\]\s*([\s\S]*?)(?=\[BLOG BODY\])/i);
     const bodyMatch = text.match(/\[BLOG BODY\]\s*([\s\S]*?)$/i);
+    if (!titleMatch || !excerptMatch || !bodyMatch) throw new Error('Failed to parse blog sections');
+    return { title: titleMatch[1].trim(), excerpt: excerptMatch[1].trim(), body: bodyMatch[1].trim() };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
+});
 
-    if (!titleMatch || !excerptMatch || !bodyMatch) {
-      throw new Error('Failed to parse blog sections from output');
-    }
-    return {
-      title: titleMatch[1].trim(),
-      excerpt: excerptMatch[1].trim(),
-      body: bodyMatch[1].trim()
-    };
-  } catch (error) {
-    console.error('Blog generation failed:', error);
-    throw new functions.https.HttpsError('internal', error.message);
-  }
+exports.generateFAQs = functions.https.onCall(async (data, context) => {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
+  const { listingData } = data;
+  const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]`;
+
+  let text = '';
+  try { text = await callGemini(prompt, true); } catch (e) { text = await callDeepSeek(prompt, true); }
+  try {
+    const jsonMatch = text.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) throw new Error('Failed to parse JSON FAQs');
+    return { faqs: JSON.parse(jsonMatch[0]) };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
+});
+
+exports.generatePhotoAltText = functions.https.onCall(async (data, context) => {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
+  const { imageBase64, mimeType, businessName, niche } = data;
+  const prompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}". Describe exactly what is visible. Do NOT invent features. Output ONLY the string.`;
+
+  let text = '';
+  try { text = await callGemini(prompt, false, imageBase64, mimeType); } catch (e) { text = await callDeepSeek(prompt, false, imageBase64, mimeType); }
+  return { altText: text.trim() };
+});
+
+exports.generateNicheLayout = functions.https.onCall(async (data, context) => {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
+  const { nicheName, fields } = data;
+  const prompt = `You are a Master UI/UX Architect. Generate a strict JSON layout for a "${nicheName}" directory based on UX Philosophy: Human Task First (Orient -> Decide -> Act -> Deepen), Unknown Means No, Decision Facts Up Top, Progressive Disclosure, Compact Cards.\nFIELDS:\n${JSON.stringify(fields, null, 2)}\nGenerate JSON with "directoryCard" (max 5 keys, include thumbnail, name, priceCategory) and "listingPage" (array of sections: hero, decision_facts, primary_actions, details_table, amenities, location, deep_content).\nOutput ONLY valid JSON: {"directoryCard": ["thumbnail", "name"], "listingPage": [{"section": "hero", "fields": []}]}`;
+
+  let text = '';
+  try { text = await callGemini(prompt, true); } catch (e) { text = await callDeepSeek(prompt, true); }
+  try {
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) throw new Error('Failed to parse JSON layout');
+    return { layout: JSON.parse(jsonMatch[0]) };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
 // ============================================
-// ASK DIRECTORY ASSISTANT (INCLUDING HOMEPAGE MODE)
+// ASK DIRECTORY ASSISTANT (PURE AI SEMANTIC SEARCH)
 // ============================================
 exports.askDirectoryAssistant = functions.https.onCall(async (data, context) => {
-  const apiKey = functions.config().gemini.key;
   const { question, mode, listingData, directoryData, relatedDirectories } = data;
-  
   if (!question || !mode) throw new functions.https.HttpsError('invalid-argument', 'Question and mode are required.');
 
   let prompt = '';
+  const userQuery = question.toLowerCase();
 
   if (mode === 'listing' && listingData) {
     const name = listingData.name || 'this business';
     const niche = listingData.niche || 'business';
     const location = listingData.location || 'Kenya';
     const phone = listingData.phoneDisplay || listingData.phone || 'their listed phone number';
+    
+    const cleanNicheSpecific = {};
+    if (listingData.nicheSpecific) {
+      Object.keys(listingData.nicheSpecific).forEach(key => {
+        if (listingData.nicheSpecific[key] && listingData.nicheSpecific[key].length !== 0) {
+          cleanNicheSpecific[key] = listingData.nicheSpecific[key];
+        }
+      });
+    }
+
     let blogContent = listingData.blog ? (listingData.blog.title + '\n' + listingData.blog.body) : '';
     let faqContent = listingData.faqs && listingData.faqs.length > 0 ? listingData.faqs.map(f => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '';
 
-    prompt = `You are a helpful, professional assistant for "${name}", a ${niche} located in ${location}, Kenya.
+    prompt = `You are a highly intelligent AI concierge for "${name}", a ${niche} located in ${location}, Kenya.
 CONTEXT (SOURCE OF TRUTH):
-- Business Name: ${name}
 - Summary: ${listingData.summary || 'N/A'}
-- Amenities/Services: ${JSON.stringify(listingData.nicheSpecific || {})}
+- Amenities & Features: ${JSON.stringify(cleanNicheSpecific)}
 - FAQs: ${faqContent || 'None provided'}
-- Blog/Review: ${blogContent || 'None provided'}
-VISITOR QUESTION: ${question}
-RULES:
-1. You must answer using ONLY the context provided above.
-2. Do NOT invent or guess any information.
-3. If the answer is NOT found in the context, you must respond EXACTLY with:
-   "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at ${phone}."
-4. Keep your answer concise (2-3 sentences maximum). Be friendly and professional.
-5. Never mention that you are an AI or that you are using a language model.`;
+- Full Review/Blog: ${blogContent || 'None provided'}
+- Contact Phone: ${phone}
+
+VISITOR QUESTION: "${question}"
+
+INTELLIGENT REASONING RULES:
+1. ANALYZE the provided context deeply. Do not just copy-paste.
+2. If the user asks a complex question, combine facts from the amenities and blog to give a comprehensive answer.
+3. If the answer is completely missing from the context, you MUST say EXACTLY: "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at ${phone}."
+4. Keep the answer conversational, helpful, and concise (2-3 sentences maximum).`;
   }
   else if (mode === 'directory' && directoryData) {
     const niche = directoryData.nicheDisplay || 'businesses';
     const location = directoryData.locationDisplay || 'Kenya';
-    const listingsContext = (directoryData.listings || []).map((l, idx) => {
-      return `Listing ${idx + 1}:
-- Name: ${l.name}
-- Price Category: ${l.priceCategory || 'N/A'}
-- Exact Price: ${l.priceNumeric || 'N/A'}
-- Summary: ${l.summary || 'N/A'}
-- Amenities/Services: ${JSON.stringify(l.nicheSpecific || {})}
-- Phone: ${l.phoneDisplay || l.phone || 'N/A'}`;
+    
+    const keywordMatches = (directoryData.listings || []).filter(l => {
+      const matchString = `${l.name} ${l.priceCategory || ''} ${JSON.stringify(l.nicheSpecific || {})}`.toLowerCase();
+      return userQuery.split(' ').some(word => word.length > 2 && matchString.includes(word));
+    });
+
+    const listingsToUse = keywordMatches.length > 0 ? keywordMatches : (directoryData.listings || []);
+    
+    const listingsContext = listingsToUse.map((l, idx) => {
+      return `- ${l.name} | Price: ${l.priceCategory || 'N/A'} (KSh ${l.priceNumeric || 'N/A'}) | Amenities: ${JSON.stringify(l.nicheSpecific || {})} | Phone: ${l.phoneDisplay || 'N/A'}`;
     }).join('\n');
 
     let relatedContext = '';
@@ -394,54 +384,43 @@ RULES:
       relatedContext = relatedDirectories.map(d => `- ${d.nicheDisplay} in ${d.locationDisplay} (URL: /${d.directory}/)`).join('\n');
     }
 
-    prompt = `You are a helpful, professional local assistant for a directory of ${niche} in ${location}, Kenya.
-CONTEXT (SOURCE OF TRUTH - ALL LISTINGS IN THIS DIRECTORY):
+    prompt = `You are a highly intelligent AI directory assistant for ${niche} in ${location}, Kenya.
+CONTEXT (LISTINGS):
 ${listingsContext}
-${relatedContext ? `OTHER BUSINESS CATEGORIES IN THIS LOCATION:\n${relatedContext}\n` : ''}
-VISITOR QUESTION: ${question}
-RULES:
-1. You must answer using ONLY the context provided above.
-2. If the user asks to compare, find the cheapest, or find a specific amenity, you MUST read the listings above and give a recommendation based on the data.
-3. If the user asks for a DIFFERENT type of business (e.g., a hospital), check the "OTHER BUSINESS CATEGORIES" list above. If it exists, tell them it is available and provide the category name.
-4. Do NOT invent or guess any information not in the context above.
-5. If the answer is NOT found in the context or the related categories, respond with:
-   "I don't have that information in this directory. Please browse the listings above or contact them directly."
-6. Keep your answer concise (2-4 sentences maximum). Be friendly and professional.
-7. Never mention that you are an AI or that you are using a language model.`;
+
+${relatedContext ? `OTHER CATEGORIES IN THIS LOCATION:\n${relatedContext}\n` : ''}
+VISITOR QUESTION: "${question}"
+
+INTELLIGENT REASONING RULES:
+1. You are a COMPARISON ENGINE. If the user asks "Which is cheapest?", scan the prices and give the exact name.
+2. If the user asks "Who has WiFi?", look at the Amenities JSON and list the names.
+3. If the user asks for a different business type, check the "OTHER CATEGORIES" list.
+4. Do NOT invent facts. Use ONLY the context above.
+5. If you cannot answer, say: "I don't have that information in this directory. Please browse the listings above or contact them directly."
+6. Keep the answer conversational, direct, and concise (2-4 sentences maximum).`;
   } 
   else if (mode === 'homepage') {
-    // Fetch all published directories from Firestore
-    const dirsSnapshot = await admin.firestore().collection('directories').get();
-    let contextLines = [];
+    // PURE AI SEMANTIC SEARCH: Let DeepSeek read the index like a human
+    const indexDoc = await admin.firestore().collection('system').doc('semantic_index').get();
+    if (!indexDoc.exists) {
+      return { answer: "My search index is currently being updated. Please try again in a few minutes." };
+    }
+
+    const indexData = JSON.parse(indexDoc.data().data);
     
-    dirsSnapshot.forEach(doc => {
-      const d = doc.data();
-      // Strict fix: Check for status === 'published'
-      if (d.status === 'published') {
-        const count = (d.listings || []).length;
-        // Strict fix: Use the internal directory field, fallback to doc.id
-        const dirSlug = d.directory || doc.id; 
-        contextLines.push(`- Category: ${d.nicheDisplay} | Location: ${d.locationDisplay} | ${count} listings | URL: /${dirSlug}/`);
-      }
-    });
+    prompt = `You are the Kedirectory Global Assistant, a highly intelligent AI.
+Below is our complete directory index (JSON format) containing every category and location we have in Kenya:
 
-    const allDirsText = contextLines.join('\n');
-
-    prompt = `You are the Kedirectory Global AI Assistant.
-Below is the EXACT list of directories we currently have in our database:
-
-${allDirsText}
+${JSON.stringify(indexData)}
 
 USER QUESTION: "${question}"
 
-CRITICAL RULES:
-1. Read the user's question carefully. They might use slightly different words (e.g., "guest house" instead of "Guesthouses").
-2. Find the BEST matching directory from the list above based on the category and location they asked for.
-3. If you find a match, you MUST give them the EXACT URL provided in the list above. Do NOT invent a URL.
-   - Example Output: "Yes, we have a page for Guesthouses in Hindi! You can view it here: /guesthouse-premium-hindi/"
-4. If the user asks for a specific business name, look at the categories and locations to figure out where it would be listed.
-5. If there is absolutely NO match for the category or location they asked for, tell them we don't have it yet.
-6. Keep your answer to 1-2 sentences. Be extremely direct and helpful. Do not use markdown formatting for the link, just provide the raw URL.`;
+INTELLIGENT SEMANTIC REASONING RULES:
+1. Read the user's question and understand their INTENT. They might use different words (e.g., "cheap place to sleep" means "Budget Guesthouse", "fix my car" means "Garage" or "Car Wash").
+2. Scan the JSON index above. Find the BEST match based on the category, location, or amenities provided.
+3. If you find a match, you MUST output the EXACT URL provided in the JSON. Do NOT invent a URL. Example: "Yes, we have that! You can view it here: /wifi-cctv-installation-and-mpeketoni/"
+4. If there is absolutely NO match for the category or location they asked for, politely tell them we don't have it yet.
+5. Keep your answer to 1-2 sentences. Be extremely direct and helpful.`;
   }
   else {
     throw new functions.https.HttpsError('invalid-argument', 'Invalid mode or missing data.');
@@ -449,204 +428,11 @@ CRITICAL RULES:
 
   let text = '';
   try {
-    let response;
-    let retries = 3;
-    while (retries > 0) {
-      try {
-        response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-        });
-        if (response.ok) break;
-        if (response.status === 503) { retries--; if (retries > 0) await new Promise(r => setTimeout(r, 2000)); continue; }
-        break;
-      } catch (err) {
-        retries--; if (retries === 0) throw err;
-        await new Promise(r => setTimeout(r, 2000));
-      }
-    }
-    if (!response || !response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
     text = await callDeepSeek(prompt, false);
+  } catch (deepseekError) {
+    console.warn('DeepSeek failed, falling back to Gemini:', deepseekError.message);
+    text = await callGemini(prompt, false);
   }
 
   return { answer: text.trim() };
-});
-
-exports.generateNicheLayout = functions.https.onCall(async (data, context) => {
-  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-
-  const apiKey = functions.config().gemini.key;
-  const { nicheName, fields } = data;
-  if (!nicheName || !fields) throw new functions.https.HttpsError('invalid-argument', 'Niche name and fields are required.');
-
-  const prompt = `You are a Master UI/UX Architect. Your job is to generate a strict JSON layout for a "${nicheName}" directory listing page and card, based on the following UX Philosophy.
-THE GOLDEN RULES OF KE DIRECTORY:
-1. HUMAN TASK FIRST: Structure by user intent: ORIENT (What is this?) -> DECIDE (How much? What does it offer?) -> ACT (Call/WhatsApp) -> DEEPEN (Blog/FAQs).
-2. UNKNOWN MEANS NO: If a field is empty or unknown, it must be hidden. 
-3. DECISION FACTS UP TOP: Price, core amenities, and major differentiators must be visible immediately. 
-4. PROGRESSIVE DISCLOSURE: Long blogs, deep descriptions, and FAQs go at the very bottom.
-5. DIRECTORY CARDS: Must be compact. Only include: Image, Name, Price, and 2-3 key differentiators. No long paragraphs. 
-THE AVAILABLE FIELDS FOR THIS NICHE ARE:
-${JSON.stringify(fields, null, 2)}
-YOUR TASK:
-Generate a JSON object with two keys: "directoryCard" and "listingPage".
-"directoryCard": An array of max 5 field keys to display on the directory page card. Must include: "thumbnail", "name", "priceCategory", and 2-3 dynamic fields from the list above that best define this niche. Do NOT include more than 5 fields.
-"listingPage": An array of section objects. Allowed sections:
-- "hero" (thumbnail, name, summary, verified badge)
-- "decision_facts" (price, and 2-3 core dynamic fields from the list)
-- "primary_actions" (phone, whatsapp, directions)
-- "details_table" (specific stats like check-in, opening hours, etc from the list)
-- "amenities" (dynamic fields, features from the list)
-- "location" (directions, map)
-- "deep_content" (blog, faqs)
-CRITICAL: You MUST output ONLY valid JSON. Do not include markdown or explanations. Format exactly like this:
-{
-  "directoryCard": ["thumbnail", "name", "priceCategory", "field1", "field2"],
-  "listingPage": [
-    { "section": "hero", "fields": ["thumbnail", "name", "summary"] },
-    { "section": "decision_facts", "fields": ["priceCategory", "field1", "field2"] },
-    { "section": "primary_actions", "fields": [] },
-    { "section": "deep_content", "fields": ["blog", "faqs"] }
-  ]
-}`;
-
-  let text = '';
-  try {
-    let response;
-    let retries = 3;
-    while (retries > 0) {
-      try {
-        response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-        });
-        if (response.ok) break;
-        if (response.status === 503) { retries--; if (retries > 0) await new Promise(r => setTimeout(r, 2000)); continue; }
-        break;
-      } catch (err) {
-        retries--; if (retries === 0) throw err;
-        await new Promise(r => setTimeout(r, 2000));
-      }
-    }
-    if (!response || !response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, true);
-  }
-
-  try {
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('Failed to parse JSON layout output');
-    return { layout: JSON.parse(jsonMatch[0]) };
-  } catch (error) {
-    console.error('Layout generation failed:', error);
-    throw new functions.https.HttpsError('internal', error.message);
-  }
-});
-
-exports.generateFAQs = functions.https.onCall(async (data, context) => {
-  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-
-  const apiKey = functions.config().gemini.key;
-  const { listingData } = data;
-  if (!listingData || !listingData.name) throw new functions.https.HttpsError('invalid-argument', 'Listing data is required.');
-
-  const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. 
-Generate exactly 3 Frequently Asked Questions and Answers for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}".
-CONTEXT DETAILS:
-- Summary: ${listingData.summary || 'N/A'}
-- Niche Details (Amenities, Services, etc): ${JSON.stringify(listingData.nicheSpecific || {})}
-- Blog / Review Content: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog provided'}
-RULES:
-1. Generate exactly 3 FAQs.
-2. If a Blog exists, read it to find deep, specific details about the business (e.g., owner story, standout features) to create meaningful questions.
-3. Questions should be natural, customer-focused (e.g., "Do they offer WiFi?", "What makes this place unique?").
-4. Answers must be 1-2 sentences and use ONLY the context provided above. Do NOT invent facts.
-5. If a field is unknown, do not ask about it.
-6. Output ONLY valid JSON in this format:
-[{"question": "Example question?", "answer": "Example answer."}]
-7. Do NOT include markdown, code blocks, or any text before or after the JSON.`;
-
-  let text = '';
-  try {
-    let response;
-    let retries = 3;
-    while (retries > 0) {
-      try {
-        response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-        });
-        if (response.ok) break;
-        if (response.status === 503) { retries--; if (retries > 0) await new Promise(r => setTimeout(r, 2000)); continue; }
-        break;
-      } catch (err) {
-        retries--; if (retries === 0) throw err;
-        await new Promise(r => setTimeout(r, 2000));
-      }
-    }
-    if (!response || !response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, true);
-  }
-
-  try {
-    const jsonMatch = text.match(/\[[\s\S]*\]/);
-    if (!jsonMatch) throw new Error('Failed to parse JSON FAQs output');
-    return { faqs: JSON.parse(jsonMatch[0]) };
-  } catch (error) {
-    console.error('FAQ generation failed:', error);
-    throw new functions.https.HttpsError('internal', error.message);
-  }
-});
-
-exports.generatePhotoAltText = functions.https.onCall(async (data, context) => {
-  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
-
-  const apiKey = functions.config().gemini.key;
-  const { imageBase64, mimeType, businessName, niche } = data;
-  if (!imageBase64 || !mimeType) throw new functions.https.HttpsError('invalid-argument', 'Image data and mimeType are required.');
-
-  const prompt = `You are an expert SEO copywriter and accessibility expert. 
-Look at the provided image. Write a short, descriptive, SEO-friendly alt text (maximum 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}".
-RULES:
-1. Describe exactly what is visible in the image.
-2. Do NOT invent features, prices, or claims that are not in the image.
-3. Keep it under 15 words.
-4. Output ONLY the alt text string. No quotes, no markdown.`;
-
-  let text = '';
-  try {
-    let response;
-    let retries = 3;
-    while (retries > 0) {
-      try {
-        response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: mimeType, data: imageBase64 } }] }] })
-        });
-        if (response.ok) break;
-        if (response.status === 503) { retries--; if (retries > 0) await new Promise(r => setTimeout(r, 2000)); continue; }
-        break;
-      } catch (err) {
-        retries--; if (retries === 0) throw err;
-        await new Promise(r => setTimeout(r, 2000));
-      }
-    }
-    if (!response || !response.ok) throw new Error('Gemini failed');
-    const result = await response.json();
-    text = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } catch (geminiError) {
-    console.warn('Gemini Vision failed, falling back to DeepSeek:', geminiError.message);
-    text = await callDeepSeek(prompt, false, imageBase64, mimeType);
-  }
-
-  return { altText: text.trim() };
 });
