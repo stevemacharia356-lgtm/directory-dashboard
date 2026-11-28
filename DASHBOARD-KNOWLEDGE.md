@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V2.6 (COMPLETE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V2.7 (COMPLETE)
 
 ## PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -30,10 +30,10 @@ Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 - **Backup AI:** Gemini (Takes over instantly if DeepSeek fails).
 - **Mechanism:** `functions/index.js` includes `callDeepSeek()` and `callGemini()` helpers.
 
-## 🧠 SEMANTIC INDEX & PURE AI SEARCH (V2.6)
+## 🧠 SEMANTIC INDEX & PURE AI SEARCH (V2.7)
 - **The Brain:** `rebuildSemanticIndex` builds a JSON file containing category, location, URL, price, amenities, AND sample phone numbers. Saved to `system/semantic_index`.
 - **Pure AI Reasoning:** The Homepage chatbot sends the ENTIRE JSON index to DeepSeek.
-- **Conversation Memory:** The ChatWidget sends the last 4 messages (`chatHistory`) to the backend, allowing the AI to understand context (e.g., "what is their contact?").
+- **Conversation Memory:** The ChatWidget sends the last 5 messages (`chatHistory`) to the backend, allowing the AI to understand context (e.g., "what is their contact?").
 - **Clickable Links:** The AI is strictly prompted to output HTML `<a>` tags for phone numbers (`tel:`), WhatsApp (`wa.me`), and business pages.
 - **Auto-Rebuild Triggers:** The Semantic Index is rebuilt automatically whenever a directory or listing is created, updated, published, unpublished, or deleted.
 
@@ -59,12 +59,12 @@ Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 - **Blog Generator:** 400-600 words, EEAT rules.
 - **FAQ Generator:** Exactly 3 Q&As. Output JSON only.
 
-## AI ASSISTANT (V2.6 - CONVERSATIONAL + PREMIUM SLOTS)
+## AI ASSISTANT (V2.7 - CONVERSATIONAL + PREMIUM SLOTS)
 - **Cloud Function:** `askDirectoryAssistant`.
-- **Listing Mode:** Reads ONLY the specific listing's data. Uses DeepSeek for intelligent reasoning.
+- **Listing Mode:** Reads ONLY the specific listing's data. Uses DeepSeek to format clickable phone/WhatsApp buttons.
 - **Directory Mode:** Reads ALL listings in the directory. Uses DeepSeek to compare prices/amenities.
 - **Homepage Mode:** Reads the `semantic_index` JSON to match category/location.
-- **Conversation Memory:** The chat sends the last 4 messages (`chatHistory`) so the AI understands follow-ups (e.g., "what is their contact?").
+- **Conversation Memory:** The chat sends the last 5 messages (`chatHistory`) so the AI understands follow-ups.
 - **Clickable Links:** The AI formats business names, phone numbers (`tel:`), and WhatsApp links as clickable HTML buttons.
 - **THE DIRECTOR RULE (Monetization Ready):** If a user asks for "contacts":
   - If 1-3 listings exist, it lists them all.
