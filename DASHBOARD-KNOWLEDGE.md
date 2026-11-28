@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V2.3 (COMPLETE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V2.4 (COMPLETE)
 
 ## PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -34,21 +34,20 @@ Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 To maximize intelligence and minimize cost, the AI architecture has been upgraded:
 - **Primary AI:** DeepSeek (Handles 99% of requests). It is cheaper, has Context Caching, and is better at reasoning/comparisons.
 - **Backup AI:** Gemini (Takes over instantly if DeepSeek fails).
-- **Mechanism:** `functions/index.js` includes `callDeepSeek()` and `callGemini()` helpers. All AI functions attempt DeepSeek first, then Gemini.
+- **Mechanism:** `functions/index.js` includes `callDeepSeek()` and `callGemini()` helpers.
 - **Configuration:** Keys stored in Firebase Runtime Config.
 
-## 🧠 SEMANTIC INDEX & HYBRID SEARCH (V2.3)
-To scale to 2,000+ pages flawlessly and cheaply, the Homepage AI uses a Hybrid Search:
+## 🧠 SEMANTIC INDEX & PURE AI SEARCH (V2.4)
+To scale to 2,000+ pages flawlessly and cheaply, the Homepage AI uses Pure AI Semantic Search:
 1. **The Brain:** A Cloud Function (`rebuildSemanticIndex`) builds a single JSON file containing the category, location, URL, price, and amenities for every directory. It is saved to `system/semantic_index`.
-2. **Keyword Filter (JS):** When a user searches, `askDirectoryAssistant` scans this index using `Array.filter()` for exact matches. This runs in milliseconds and costs $0.
-3. **AI Reasoning:** If the code finds matches, ONLY those matches are sent to DeepSeek to write the answer.
-4. **Semantic Fallback:** If zero matches are found (e.g., "cheap place to sleep"), the full JSON index is sent to DeepSeek to reason about intent.
-- **CRUCIAL RULE:** We NEVER send the entire Firestore database to the AI. We only send pre-filtered matches or the optimized JSON index.
+2. **Pure AI Reasoning:** When a user searches, `askDirectoryAssistant` sends the ENTIRE JSON index to DeepSeek. 
+3. **Intent Matching:** DeepSeek reads the text like a human and understands intent (e.g., "cheap place to sleep" matches "Budget Guesthouse"). It outputs the exact URL.
+4. **Cost:** Practically $0.00 due to DeepSeek's Context Caching.
+- **CRUCIAL RULE:** We do NOT use rigid JavaScript keyword filtering. We trust DeepSeek's brain to read the JSON.
 
 ## DASHBOARD AI GENERATION (V2.3)
 - **Edit Mode Generation:** "Generate Location Description" and "Generate Global FAQs" buttons are available in **Edit Mode** for existing directories.
 - **Global FAQ Generation:** Reuses the `generateFAQs` Cloud Function but passes the directory's niche and location as a pseudo-listing object. Clicking "Save FAQs" persists them.
-- **Chatbot Database Check:** The `askDirectoryAssistant` (Homepage mode) strictly checks `d.status === 'published'` and uses the internal `d.directory` field for generating URLs.
 - **Automated Semantic Index Updates:** The Semantic Index is now auto-rebuilt via `rebuildSemanticIndex` whenever a directory or listing is created, updated, published, unpublished, or deleted. This is triggered seamlessly in `js/directories.js`, `js/listings.js`, and `js/publish.js`.
 
 ## AI FAQ GENERATOR (V1.9)
@@ -60,7 +59,7 @@ To scale to 2,000+ pages flawlessly and cheaply, the Homepage AI uses a Hybrid S
 - **Persistence:** FAQs are stored on the document when "Save" is clicked.
 
 ## AI PHOTO ALT TEXT (V1.9)
-- **Cloud Function:** `generatePhotoAltText` (Gemini Vision + DeepSeek Fallback — receives `imageBase64` + `mimeType`).
+- **Cloud Function:** `generatePhotoAltText` (Gemini Vision + DeepSeek Fallback).
 - **Three modes:** Hero image (button), Thumbnail (button), Gallery photos (auto on upload).
 - **Output:** A single ≤15-word SEO/accessibility-friendly alt text string.
 
@@ -74,12 +73,12 @@ To scale to 2,000+ pages flawlessly and cheaply, the Homepage AI uses a Hybrid S
 - **FAQ Generator (V1.9):** Exactly 3 Q&As. Must use only provided context. Must not invent facts. Output JSON only.
 - **Alt Text Generator (V1.9):** Max 15 words. Describe only what is visible. Output the alt text string only.
 
-## AI ASSISTANT (V2.3)
+## AI ASSISTANT (V2.4)
 - **Cloud Function:** `askDirectoryAssistant`.
 - **RAG System:** AI acts as a Retrieval-Augmented Generation assistant.
 - **Listing Mode:** Reads ONLY the specific listing's data. Uses DeepSeek for intelligent reasoning.
 - **Directory Mode:** Reads ALL listings in the directory AND related directories. Uses DeepSeek to compare prices/amenities.
-- **Homepage Mode (V2.3):** Hybrid Search (Keyword filter -> DeepSeek -> Semantic fallback).
+- **Homepage Mode (V2.4):** Pure AI Semantic Search (DeepSeek reads the full JSON index).
 
 ## PRICE CATEGORIES
 Budget, Mid-range, Premium, Luxury — dropdown. Exact numeric price optional.
@@ -126,7 +125,7 @@ directory-dashboard/
 5. generateLocationDescription — Generates max 100 words / 2 paragraphs.
 6. generateBusinessSummary — Generates summaries with EEAT rules.
 7. generateBlog — Generates blogs with niche tone rules.
-8. askDirectoryAssistant — RAG AI assistant (Hybrid Search).
+8. askDirectoryAssistant — RAG AI assistant (Pure AI Semantic Search).
 9. generateNicheLayout — Generates `directoryCard` and `listingPage` JSON.
 10. generateFAQs (V1.9) — Generates exactly 3 Q&As.
 11. generatePhotoAltText (V1.9) — AI Vision. Generates ≤15-word alt text.
