@@ -186,8 +186,15 @@ exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
       if (d.status === 'published' && d.listings && d.listings.length > 0) {
         const amenities = new Set();
         let minPrice = Infinity;
+        let firstListingPhone = '';
+        let firstListingPhoneDisplay = '';
+        let firstListingName = d.listings[0].name;
         
-        d.listings.forEach(l => {
+        d.listings.forEach((l, i) => {
+          if (i === 0) {
+            firstListingPhone = l.phone || '';
+            firstListingPhoneDisplay = l.phoneDisplay || '';
+          }
           if (l.priceNumeric > 0 && l.priceNumeric < minPrice) minPrice = l.priceNumeric;
           if (l.nicheSpecific) {
             Object.values(l.nicheSpecific).forEach(val => {
@@ -204,7 +211,10 @@ exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
           count: d.listings.length,
           minPrice: minPrice === Infinity ? 0 : minPrice,
           amenities: Array.from(amenities).slice(0, 15),
-          url: `/${d.directory || doc.id}/`
+          url: `/${d.directory || doc.id}/`,
+          sampleBusiness: firstListingName,
+          samplePhone: firstListingPhone,
+          samplePhoneDisplay: firstListingPhoneDisplay
         });
       }
     });
@@ -321,20 +331,27 @@ exports.generateNicheLayout = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// ASK DIRECTORY ASSISTANT (PURE AI SEMANTIC SEARCH)
+// ASK DIRECTORY ASSISTANT (CONVERSATIONAL + CLICKABLE)
 // ============================================
 exports.askDirectoryAssistant = functions.https.onCall(async (data, context) => {
-  const { question, mode, listingData, directoryData, relatedDirectories } = data;
+  const { question, mode, listingData, directoryData, relatedDirectories, chatHistory } = data;
   if (!question || !mode) throw new functions.https.HttpsError('invalid-argument', 'Question and mode are required.');
 
+  let historyText = '';
+  if (chatHistory && chatHistory.length > 0) {
+    historyText = "PREVIOUS CONVERSATION:\n" + chatHistory.map(msg => `${msg.role === 'user' ? 'User' : 'AI'}: ${msg.text}`).join('\n') + "\n\n";
+  }
+
   let prompt = '';
-  const userQuery = question.toLowerCase();
+  const baseUrl = 'https://kedirectory.co.ke';
 
   if (mode === 'listing' && listingData) {
     const name = listingData.name || 'this business';
     const niche = listingData.niche || 'business';
     const location = listingData.location || 'Kenya';
     const phone = listingData.phoneDisplay || listingData.phone || 'their listed phone number';
+    const cleanPhone = (listingData.phone || '').replace(/[^0-9+]/g, '');
+    const whatsapp = (listingData.whatsapp || listingData.phone || '').replace(/[^0-9]/g, '');
     
     const cleanNicheSpecific = {};
     if (listingData.nicheSpecific) {
@@ -349,58 +366,61 @@ exports.askDirectoryAssistant = functions.https.onCall(async (data, context) => 
     let faqContent = listingData.faqs && listingData.faqs.length > 0 ? listingData.faqs.map(f => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '';
 
     prompt = `You are a highly intelligent AI concierge for "${name}", a ${niche} located in ${location}, Kenya.
+${historyText}
 CONTEXT (SOURCE OF TRUTH):
 - Summary: ${listingData.summary || 'N/A'}
 - Amenities & Features: ${JSON.stringify(cleanNicheSpecific)}
 - FAQs: ${faqContent || 'None provided'}
 - Full Review/Blog: ${blogContent || 'None provided'}
-- Contact Phone: ${phone}
 
 VISITOR QUESTION: "${question}"
 
-INTELLIGENT REASONING RULES:
-1. ANALYZE the provided context deeply. Do not just copy-paste.
-2. If the user asks a complex question, combine facts from the amenities and blog to give a comprehensive answer.
-3. If the answer is completely missing from the context, you MUST say EXACTLY: "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at ${phone}."
-4. Keep the answer conversational, helpful, and concise (2-3 sentences maximum).`;
+INTELLIGENT REASONING & FORMATTING RULES:
+1. ANALYZE the context and the previous conversation to answer accurately.
+2. HIGHLY IMPORTANT: If the user asks for a phone number, contact, or WhatsApp, you MUST format it as a clickable HTML button:
+   - Phone: <a href="tel:${cleanPhone}">${phone}</a>
+   - WhatsApp: <a href="https://wa.me/${whatsapp}">Chat on WhatsApp</a>
+3. If the user asks where to find it, use a clickable link to the business page if applicable, or just describe the location.
+4. If the answer is completely missing from the context, you MUST say EXACTLY: "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at <a href="tel:${cleanPhone}">${phone}</a>."
+5. Keep the answer conversational and concise (2-3 sentences maximum).`;
   }
   else if (mode === 'directory' && directoryData) {
     const niche = directoryData.nicheDisplay || 'businesses';
     const location = directoryData.locationDisplay || 'Kenya';
-    
-    const keywordMatches = (directoryData.listings || []).filter(l => {
-      const matchString = `${l.name} ${l.priceCategory || ''} ${JSON.stringify(l.nicheSpecific || {})}`.toLowerCase();
-      return userQuery.split(' ').some(word => word.length > 2 && matchString.includes(word));
-    });
+    const totalListings = (directoryData.listings || []).length;
+    const directoryUrl = `${baseUrl}/${directoryData.directory}/`;
 
-    const listingsToUse = keywordMatches.length > 0 ? keywordMatches : (directoryData.listings || []);
-    
-    const listingsContext = listingsToUse.map((l, idx) => {
-      return `- ${l.name} | Price: ${l.priceCategory || 'N/A'} (KSh ${l.priceNumeric || 'N/A'}) | Amenities: ${JSON.stringify(l.nicheSpecific || {})} | Phone: ${l.phoneDisplay || 'N/A'}`;
+    const listingsContext = (directoryData.listings || []).map((l, idx) => {
+      const lPhone = (l.phone || '').replace(/[^0-9+]/g, '');
+      const lWhatsapp = (l.whatsapp || l.phone || '').replace(/[^0-9]/g, '');
+      return `- Name: ${l.name} | URL: ${baseUrl}/${directoryData.directory}/${l.slug}/ | Price: ${l.priceCategory || 'N/A'} | Phone: <a href="tel:${lPhone}">${l.phoneDisplay || 'N/A'}</a> | WhatsApp: <a href="https://wa.me/${lWhatsapp}">Chat</a> | Amenities: ${JSON.stringify(l.nicheSpecific || {})}`;
     }).join('\n');
 
     let relatedContext = '';
     if (relatedDirectories && relatedDirectories.length > 0) {
-      relatedContext = relatedDirectories.map(d => `- ${d.nicheDisplay} in ${d.locationDisplay} (URL: /${d.directory}/)`).join('\n');
+      relatedContext = relatedDirectories.map(d => `- ${d.nicheDisplay} in ${d.locationDisplay} (URL: ${baseUrl}/${d.directory}/)`).join('\n');
     }
 
     prompt = `You are a highly intelligent AI directory assistant for ${niche} in ${location}, Kenya.
+${historyText}
 CONTEXT (LISTINGS):
 ${listingsContext}
 
 ${relatedContext ? `OTHER CATEGORIES IN THIS LOCATION:\n${relatedContext}\n` : ''}
 VISITOR QUESTION: "${question}"
 
-INTELLIGENT REASONING RULES:
-1. You are a COMPARISON ENGINE. If the user asks "Which is cheapest?", scan the prices and give the exact name.
-2. If the user asks "Who has WiFi?", look at the Amenities JSON and list the names.
-3. If the user asks for a different business type, check the "OTHER CATEGORIES" list.
-4. Do NOT invent facts. Use ONLY the context above.
+INTELLIGENT REASONING & FORMATTING RULES:
+1. You are a COMPARISON ENGINE. Use the previous conversation to understand context. If they ask "what are their contacts?", look at the business you just discussed.
+2. HIGHLY IMPORTANT: Format business names as clickable HTML links. Example: <a href="${baseUrl}/guesthouse-premium-hindi/mama-maendeleo-resort/">Mama Maendeleo Resort</a>
+3. HIGHLY IMPORTANT: When providing phone numbers, use the exact HTML format provided in the context: <a href="tel:...">...</a>
+4. **THE DIRECTOR RULE (CONTACTS):** If the user asks for "contacts", "phone numbers", or "how to reach them":
+   - If there are only 1 to 3 listings total, list them all.
+   - If there are 4 or more listings, list ONLY the FIRST 3. 
+   - IMMEDIATELY AFTER the first 3, you MUST add this exact sentence: "There are ${totalListings - 3} more listings available. You can view all of them here: <a href='${directoryUrl}'>View Full Directory</a>." This keeps the chat clean and links to the full list.
 5. If you cannot answer, say: "I don't have that information in this directory. Please browse the listings above or contact them directly."
 6. Keep the answer conversational, direct, and concise (2-4 sentences maximum).`;
   } 
   else if (mode === 'homepage') {
-    // PURE AI SEMANTIC SEARCH: Let DeepSeek read the index like a human
     const indexDoc = await admin.firestore().collection('system').doc('semantic_index').get();
     if (!indexDoc.exists) {
       return { answer: "My search index is currently being updated. Please try again in a few minutes." };
@@ -409,18 +429,23 @@ INTELLIGENT REASONING RULES:
     const indexData = JSON.parse(indexDoc.data().data);
     
     prompt = `You are the Kedirectory Global Assistant, a highly intelligent AI.
-Below is our complete directory index (JSON format) containing every category and location we have in Kenya:
+${historyText}
+Below is our complete directory index (JSON format):
 
 ${JSON.stringify(indexData)}
 
 USER QUESTION: "${question}"
 
-INTELLIGENT SEMANTIC REASONING RULES:
-1. Read the user's question and understand their INTENT. They might use different words (e.g., "cheap place to sleep" means "Budget Guesthouse", "fix my car" means "Garage" or "Car Wash").
-2. Scan the JSON index above. Find the BEST match based on the category, location, or amenities provided.
-3. If you find a match, you MUST output the EXACT URL provided in the JSON. Do NOT invent a URL. Example: "Yes, we have that! You can view it here: /wifi-cctv-installation-and-mpeketoni/"
-4. If there is absolutely NO match for the category or location they asked for, politely tell them we don't have it yet.
-5. Keep your answer to 1-2 sentences. Be extremely direct and helpful.`;
+INTELLIGENT SEMANTIC REASONING & FORMATTING RULES:
+1. Use the previous conversation to understand context if the question is short (e.g., "where is it?").
+2. Scan the JSON index above. Find the BEST match based on category, location, or amenities.
+3. HIGHLY IMPORTANT: When you give an answer, format the Category and Location as a clickable HTML link using the URL from the JSON index (prefixed with ${baseUrl}).
+   - Example: Yes, we have that! You can view <a href="${baseUrl}/wifi-cctv-installation-and-mpeketoni/">WiFi, CCTV installation in Mpeketoni</a> here.
+4. If the user asks for a contact number, look at the "samplePhone" and "samplePhoneDisplay" fields in the JSON index for that directory. You MUST format it as a clickable link:
+   - Example: Yes, the contact for {sampleBusiness} is <a href="tel:${'{samplePhone}'}">${'{samplePhoneDisplay}'}</a>.
+5. If the user asks to see all contacts for a directory (e.g., "give me all the contacts"), look at the "count" field in the JSON. You only have the first contact. You MUST reply with: "I can only provide the contact for {sampleBusiness} here ({samplePhoneDisplay}). To see the contacts for all {count} businesses, please visit the directory page: <a href='${baseUrl}{url}'>View All Listings</a>."
+6. If there is absolutely NO match, politely tell them we don't have it yet.
+7. Keep your answer to 1-2 sentences. Be direct.`;
   }
   else {
     throw new functions.https.HttpsError('invalid-argument', 'Invalid mode or missing data.');
@@ -435,4 +460,65 @@ INTELLIGENT SEMANTIC REASONING RULES:
   }
 
   return { answer: text.trim() };
+});
+
+// ============================================
+// ONE-TIME MIGRATION: Add ownerUid + coOwnerUids to all listings
+// Run once from admin dashboard. Safe to run multiple times (idempotent).
+// ============================================
+exports.migrateAddOwnerFields = functions.https.onCall(async (data, context) => {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
+
+  try {
+    const dirsSnapshot = await admin.firestore().collection('directories').get();
+    let updated = 0;
+    let skipped = 0;
+    let totalListings = 0;
+    let totalDirectories = 0;
+
+    for (const dirDoc of dirsSnapshot.docs) {
+      const d = dirDoc.data();
+      const listings = d.listings || [];
+      if (listings.length === 0) continue;
+
+      totalDirectories++;
+      let mutated = false;
+      const newListings = listings.map(listing => {
+        totalListings++;
+        const hasOwnerUid = Object.prototype.hasOwnProperty.call(listing, 'ownerUid');
+        const hasCoOwners = Object.prototype.hasOwnProperty.call(listing, 'coOwnerUids');
+
+        if (hasOwnerUid && hasCoOwners) {
+          skipped++;
+          return listing;
+        }
+
+        mutated = true;
+        updated++;
+        return {
+          ...listing,
+          ownerUid: hasOwnerUid ? listing.ownerUid : null,
+          coOwnerUids: hasCoOwners ? listing.coOwnerUids : []
+        };
+      });
+
+      if (mutated) {
+        await dirDoc.ref.update({ listings: newListings });
+      }
+    }
+
+    console.log(`Migration complete: ${updated} updated, ${skipped} skipped, ${totalListings} total listings across ${totalDirectories} directories`);
+
+    return {
+      success: true,
+      updated,
+      skipped,
+      totalListings,
+      totalDirectories,
+      message: `Added ownerUid + coOwnerUids to ${updated} listings. ${skipped} already had them.`
+    };
+  } catch (error) {
+    console.error('Migration failed:', error);
+    throw new functions.https.HttpsError('internal', error.message);
+  }
 });
