@@ -2,21 +2,17 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper: Is this the admin? (Your UID is hardcoded here)
     function isAdmin() {
       return request.auth != null && request.auth.uid == "heFanMcMYmez1ygwy1wDsga7OEv1";
     }
 
-    // 1. DIRECTORIES & LISTINGS
     match /directories/{directoryId} {
-      // Public can read everything
       allow read: if true;
+      // Allow Admin OR any logged-in user to create a new directory
+      allow create: if isAdmin() || request.auth != null;
+      allow delete: if isAdmin();
       
-      // Only Admin can create/delete entire directories
-      allow create, delete: if isAdmin();
-
-      // Admin can update anything. 
-      // Auth users can only update if they are only touching the 'listings' array.
+      // Update: Admin can do anything. Owners can only update the listings array.
       allow update: if isAdmin() || (
         request.auth != null &&
         request.resource.data.directory == resource.data.directory &&
@@ -24,7 +20,6 @@ service cloud.firestore {
       );
     }
 
-    // 2. BUSINESSES
     match /businesses/{businessId} {
       allow read: if true;
       allow create, delete: if isAdmin();
@@ -34,33 +29,8 @@ service cloud.firestore {
       );
     }
 
-    // 3. NICHE FIELDS
     match /nicheFields/{nicheSlug} {
       allow read: if true;
-      allow write: if isAdmin();
-    }
-
-    // 4. NEW COLLECTIONS (For Owner Dashboard)
-    
-    match /ownerInvites/{email} {
-      allow read: if isAdmin() || (request.auth != null && request.auth.token.email == email);
-      allow write: if isAdmin();
-    }
-
-    match /claimRequests/{requestId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.claimantEmail == request.auth.token.email);
-      allow create: if request.auth != null;
-      allow update, delete: if isAdmin();
-    }
-
-    match /directoryRequests/{requestId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
-      allow create: if request.auth != null;
-      allow update, delete: if isAdmin();
-    }
-
-    match /ownerActivity/{activityId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
       allow write: if isAdmin();
     }
 
