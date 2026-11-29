@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V2.7 (COMPLETE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V2.8 (COMPLETE)
 
 ## PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -37,27 +37,12 @@ Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 - **Clickable Links:** The AI is strictly prompted to output HTML `<a>` tags for phone numbers (`tel:`), WhatsApp (`wa.me`), and business pages.
 - **Auto-Rebuild Triggers:** The Semantic Index is rebuilt automatically whenever a directory or listing is created, updated, published, unpublished, or deleted.
 
-## DASHBOARD AI GENERATION (V2.3)
-- **Edit Mode Generation:** "Generate Location Description" and "Generate Global FAQs" buttons are available in **Edit Mode** for existing directories.
-- **Global FAQ Generation:** Reuses the `generateFAQs` Cloud Function. Clicking "Save FAQs" persists them.
-
-## AI FAQ GENERATOR (V1.9)
-- **Cloud Function:** `generateFAQs`.
-- **Where:** Button on the listing form in `js/listings.js` and directory edit form.
-- **Output:** Exactly 3 FAQs — `[{question, answer}]`.
-
-## AI PHOTO ALT TEXT (V1.9)
-- **Cloud Function:** `generatePhotoAltText`.
-- **Modes:** Hero image, Thumbnail, Gallery photos (auto on upload).
-- **Output:** A single ≤15-word SEO/accessibility-friendly alt text string.
-
-## STRICT AI RULES (V2.1)
-- **Niche Fields:** No location fields, no Yes/No toggles, no "Other" options, no Price fields.
-- **Safety Filter:** `js/form-engine.js` strips out any field containing "price", "cost", "rate", or "fee".
-- **Location Description:** Strict MAX 100 words, 2 paragraphs.
-- **Business Summary:** 60-100 words.
-- **Blog Generator:** 400-600 words, EEAT rules.
-- **FAQ Generator:** Exactly 3 Q&As. Output JSON only.
+## 🔒 SECURITY & OWNER PREPARATION (V2.8 - NEW)
+To prepare for the Business Owner Dashboard, strict security rules have been deployed:
+- **Firestore Rules:** Admin (`heFanMcMYmez1ygwy1wDsga7OEv1`) has full write access. Public has read access. Authenticated users (future owners) can ONLY update the `listings` array, and cannot modify core directory fields. New collections (`ownerInvites`, `claimRequests`, `directoryRequests`) are locked down.
+- **Storage Rules:** Public can read images. Admin can write anywhere. Future owners can only write to `owners/{uid}/`.
+- **Cloud Function Guards:** All AI functions (`generateBusinessSummary`, `generateBlog`, etc.) now include an `ownerUid` check. Owners can only generate content for their own listings. Admin bypasses this check.
+- **Schema Prep:** All existing listings now have `ownerUid: null` and `coOwnerUids: []` by default, ready for claiming.
 
 ## AI ASSISTANT (V2.7 - CONVERSATIONAL + PREMIUM SLOTS)
 - **Cloud Function:** `askDirectoryAssistant`.
@@ -69,7 +54,6 @@ Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 - **THE DIRECTOR RULE (Monetization Ready):** If a user asks for "contacts":
   - If 1-3 listings exist, it lists them all.
   - If 4+ listings exist, it lists ONLY the FIRST 3 (Premium slots) and adds a clickable link to "View Full Directory" with the exact `https://kedirectory.co.ke/{directory-slug}/` URL.
-- **CRUCIAL FRONTEND RULE:** The `ChatWidget.astro` MUST send the `directory` slug in the `contextData` payload so the AI can construct the full absolute URL.
 
 ## BUTTON LOCKING & TAB MEMORY
 All buttons disable during operation. Dashboard remembers active tab (Published/Drafts).
@@ -88,28 +72,25 @@ directory-dashboard/
 ├── js/listings.js — Listing form with summary/blog generators; includes autoRebuildIndex()
 ├── js/business.js — Business pages with gallery
 ├── js/publish.js — Publish button; includes autoRebuildIndex()
-├── functions/index.js — 11 Cloud Functions (DeepSeek primary, Gemini fallback)
+├── functions/index.js — 12 Cloud Functions (DeepSeek primary, Gemini fallback, Owner Guards)
 ├── firebase.json — Hosting + Firestore rules config
 ├── firestore.rules — Security rules
+├── storage.rules — Storage security rules
 └── KNOWLEDGE.md — This file
 
-## CLOUD FUNCTIONS (11 TOTAL)
+## CLOUD FUNCTIONS (12 TOTAL)
 1. processImage — Converts images to WebP.
-2. triggerPublish — GitHub repository_dispatch proxy.
-3. rebuildSemanticIndex — Builds the JSON "Brain" file (now includes phone numbers).
+2. triggerPublish — GitHub repository_dispatch proxy (Admin Only).
+3. rebuildSemanticIndex — Builds the JSON "Brain" file (Admin Only).
 4. getNicheFields — AI generates clean fields.
 5. generateLocationDescription — Generates max 100 words.
-6. generateBusinessSummary — Generates summaries with EEAT rules.
-7. generateBlog — Generates blogs with niche tone rules.
+6. generateBusinessSummary — Generates summaries with EEAT rules (Owner Guarded).
+7. generateBlog — Generates blogs with niche tone rules (Owner Guarded).
 8. askDirectoryAssistant — Conversational RAG assistant (Clickable links + Director Rule).
 9. generateNicheLayout — Generates `directoryCard` and `listingPage` JSON.
-10. generateFAQs — Generates exactly 3 Q&As.
-11. generatePhotoAltText — AI Vision. Generates ≤15-word alt text.
-
-## SECURITY
-- Firestore rules: public read, write only authenticated admin
-- Collections: directories, businesses, nicheFields, system
-- AI Keys: Stored securely in Firebase Runtime Config.
+10. generateFAQs — Generates exactly 3 Q&As (Owner Guarded).
+11. generatePhotoAltText — AI Vision. Generates ≤15-word alt text (Owner Guarded).
+12. migrateAddOwnerFields — One-time migration to add `ownerUid` and `coOwnerUids` to listings.
 
 ## WORKFLOW
 1. Login at admin-dashboard-dc821.web.app
