@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.0 (COMPLETE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.1 (COMPLETE)
 
 ## PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -38,16 +38,15 @@ Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 - **Conversation Memory:** The ChatWidget sends the last 5 messages (`chatHistory`) to the backend, allowing the AI to understand context.
 - **Clickable Links:** The AI is strictly prompted to output HTML `<a>` tags for phone numbers (`tel:`), WhatsApp (`wa.me`), and business pages.
 
-## 🔒 SECURITY & OWNER PREPARATION (V3.0 - NEW)
-To prepare for the Business Owner Dashboard, strict security rules have been deployed:
-- **Firestore Rules:** Master Admin (`heFanMcMYmez1ygwy1wDsga7OEv1`) has full write access. Public has read access. Authenticated users (future owners) can ONLY update the `listings` array, and cannot modify core directory fields.
-- **Storage Rules:** Public can read images. Admin can write anywhere. Future owners can only write to `owners/{uid}/`.
-- **Cloud Function Guards:** All AI functions (`generateBusinessSummary`, `generateBlog`, etc.) now include an `ownerUid` check. Owners can only generate content for their own listings. Admin bypasses this check.
-- **Schema Prep:** All existing listings now have `ownerUid: null` and `coOwnerUids: []` by default, ready for claiming.
-- **The Claim Workflow:** 
-  - Unclaimed Listings: `ownerUid: null`, `verified: false`. Public engine shows "Claim this business" button.
-  - Claimed Listings: `ownerUid: <UID>`, `verified: true`. Public engine shows blue checkmark and unlocks actions for **14 days**.
-  - After 14 days: Actions (Call, WhatsApp, Map, Photos) lock again unless the owner pays.
+## 🔒 SECURITY & OWNER PREPARATION (V3.1 - COMPLETE)
+- **Custom Admin Claims:** To bypass Firebase token propagation delays, the Admin is identified via a secure custom claim (`admin: true`) set on the Auth token. This avoids hardcoded UID limits.
+- **Firestore Rules:** Owners can only update their own listing's `listings` array. Only Admins can create/delete directories. The `claims` collection is strictly locked down.
+- **Cloud Functions (Claims):** 
+  - `adminGetClaims` (Admin only): Safely fetches pending claims from the server.
+  - `adminApproveClaim` (Admin only): Safely assigns the `ownerUid` to a listing and approves the claim.
+  - `setAdminClaim` (One-time): Sets the custom admin claim for your account.
+- **Schema Prep:** All listings have `ownerUid: null` and `coOwnerUids: []` by default. 
+- **The Claim Workflow:** Unclaimed listings (`ownerUid: null`) show a Claim button on the public site. Once approved via the Admin Dashboard, the listing is linked to the owner and shows a blue checkmark.
 
 ## AI ASSISTANT (V2.7 - CONVERSATIONAL + PREMIUM SLOTS)
 - **Cloud Function:** `askDirectoryAssistant`.
@@ -58,7 +57,7 @@ To prepare for the Business Owner Dashboard, strict security rules have been dep
   - If 1-3 listings exist, it lists them all.
   - If 4+ listings exist, it lists ONLY the FIRST 3 (Premium slots) and adds a clickable link to "View Full Directory".
 
-## CLOUD FUNCTIONS (13 TOTAL)
+## CLOUD FUNCTIONS (16 TOTAL)
 1. processImage — Converts images to WebP.
 2. triggerPublish — GitHub repository_dispatch proxy.
 3. rebuildSemanticIndex — Builds the JSON "Brain" file.
@@ -72,6 +71,9 @@ To prepare for the Business Owner Dashboard, strict security rules have been dep
 11. generatePhotoAltText — AI Vision. Generates ≤15-word alt text.
 12. migrateAddOwnerFields — One-time migration to add `ownerUid` to listings.
 13. generateDynamicDirectoryImage — Generates unique AI hero images for owner-created directories.
+14. adminGetClaims — Securely fetches pending claims.
+15. adminApproveClaim — Securely approves claims.
+16. setAdminClaim — Sets the custom admin claim.
 
 ## WORKFLOW
 1. Login at admin-dashboard-dc821.web.app
