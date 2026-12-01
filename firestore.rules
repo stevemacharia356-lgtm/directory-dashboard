@@ -8,11 +8,7 @@ service cloud.firestore {
 
     match /directories/{directoryId} {
       allow read: if true;
-      // Allow Admin OR any logged-in user to create a new directory
-      allow create: if isAdmin() || request.auth != null;
-      allow delete: if isAdmin();
-      
-      // Update: Admin can do anything. Owners can only update the listings array.
+      allow create, delete: if isAdmin();
       allow update: if isAdmin() || (
         request.auth != null &&
         request.resource.data.directory == resource.data.directory &&
@@ -37,6 +33,18 @@ service cloud.firestore {
     match /system/{documentId} {
       allow read: if true;
       allow write: if isAdmin();
+    }
+
+    // STRICT CLAIMS RULES
+    match /claims/{claimId} {
+      // Any logged-in user can create a claim
+      allow create: if request.auth != null;
+      
+      // ONLY the owner who created it can read it. Admin will bypass via Cloud Function.
+      allow read: if request.auth != null && resource.data.ownerUid == request.auth.uid;
+      
+      // Only Admin can update/delete directly (Cloud Function will do this anyway)
+      allow update, delete: if isAdmin();
     }
   }
 }

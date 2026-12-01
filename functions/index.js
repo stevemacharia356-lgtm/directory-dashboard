@@ -10,17 +10,15 @@ admin.initializeApp();
 // ============================================
 // SECURITY & AUTH HELPERS
 // ============================================
-// Master Admin UID (stevemacharia356@gmail.com)
 const ADMIN_UID = "heFanMcMYmez1ygwy1wDsga7OEv1";
 
 function isAdmin(context) {
   return context.auth && context.auth.uid === ADMIN_UID;
 }
 
-// Verifies the caller is either the admin OR the owner of the specific listing
 async function verifyListingOwnership(context, listingId, directoryId) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
-  if (isAdmin(context)) return true; // Admin bypasses this check
+  if (isAdmin(context)) return true;
 
   if (!listingId || !directoryId) {
     throw new functions.https.HttpsError('invalid-argument', 'listingId and directoryId are required for ownership verification.');
@@ -187,7 +185,6 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
 });
 
 exports.triggerPublish = functions.https.onCall(async (data, context) => {
-  // RESTORED TO ORIGINAL: Allowing any logged-in user to trigger the build
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   
   const githubToken = functions.config().github.token;
@@ -210,7 +207,6 @@ exports.triggerPublish = functions.https.onCall(async (data, context) => {
 // SEMANTIC INDEX BUILDER (THE "BRAIN" FILE)
 // ============================================
 exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
-  // RESTORED TO ORIGINAL: Allowing any logged-in user
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
 
   try {
@@ -297,7 +293,7 @@ exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 })
 });
 
 exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId); // OWNER GUARD
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
   const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.`;
 
@@ -307,7 +303,7 @@ exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).htt
 });
 
 exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId); // OWNER GUARD
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
   const keyword = listingData.targetKeyword || '';
   const standout = listingData.standoutFeature || '';
@@ -329,7 +325,7 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 });
 
 exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId); // OWNER GUARD
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
   const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]`;
 
@@ -343,7 +339,7 @@ exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 });
 
 exports.generatePhotoAltText = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId); // OWNER GUARD
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { imageBase64, mimeType, businessName, niche } = data;
   const prompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}". Describe exactly what is visible. Do NOT invent features. Output ONLY the string.`;
 
@@ -559,6 +555,57 @@ exports.migrateAddOwnerFields = functions.https.onCall(async (data, context) => 
 });
 
 // ============================================
+// ADMIN CLAIMS MANAGEMENT (NEW)
+// ============================================
+exports.adminGetClaims = functions.https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+
+  try {
+    const snapshot = await admin.firestore().collection('claims').where('status', '==', 'pending').get();
+    const claims = [];
+    snapshot.forEach(doc => {
+      claims.push({ id: doc.id, ...doc.data() });
+    });
+    return { success: true, claims };
+  } catch (error) {
+    throw new functions.https.HttpsError('internal', error.message);
+  }
+});
+
+exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+  
+  const { claimId, directoryId, listingId, ownerUid } = data;
+  if (!claimId || !directoryId || !listingId || !ownerUid) {
+    throw new functions.https.HttpsError('invalid-argument', 'Missing required fields.');
+  }
+
+  try {
+    const dirRef = admin.firestore().collection('directories').doc(directoryId);
+    const dirDoc = await dirRef.get();
+    if (!dirDoc.exists) throw new Error("Directory not found.");
+
+    const listings = dirDoc.data().listings || [];
+    const updatedListings = listings.map(l => {
+      if (l.id === listingId || l.slug === listingId) {
+        return { ...l, ownerUid: ownerUid, verified: true };
+      }
+      return l;
+    });
+
+    await dirRef.update({ listings: updatedListings });
+    await admin.firestore().collection('claims').doc(claimId).update({ 
+      status: 'approved', 
+      approvedAt: new Date().toISOString() 
+    });
+
+    return { success: true };
+  } catch (error) {
+    throw new functions.https.HttpsError('internal', error.message);
+  }
+});
+
+// ============================================
 // DYNAMIC AI IMAGE GENERATION FOR OWNER DIRECTORIES
 // ============================================
 exports.generateDynamicDirectoryImage = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
@@ -568,15 +615,12 @@ exports.generateDynamicDirectoryImage = functions.runWith({ timeoutSeconds: 120 
   }
 
   try {
-    // 1. Build a highly descriptive prompt for the AI image generator
     const prompt = `A realistic, beautiful, high-quality local photo of a ${niche} in ${exactLocation}, ${county}, Kenya. Natural lighting, professional photography.`;
     const encodedPrompt = encodeURIComponent(prompt);
     
-    // 2. Generate the image URL using Pollinations.ai (Free, no API key needed)
     const randomSeed = Math.floor(Math.random() * 1000000);
     const imageUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1200&height=800&nologo=true&seed=${randomSeed}`;
 
-    // 3. Automatically generate the Alt Text for this image
     const altTextPrompt = `Write a short, descriptive, SEO-friendly alt text (max 15 words) for an image of a ${niche} in ${exactLocation}, ${county}. Output ONLY the string.`;
     
     let altText = `${niche} in ${exactLocation}, ${county}`;
