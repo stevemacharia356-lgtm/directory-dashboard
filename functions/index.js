@@ -302,7 +302,7 @@ exports.getNicheFields = functions.runWith({ timeoutSeconds: 120 }).https.onCall
 exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   const { locationName, county, subCounty, niche } = data;
-  const prompt = `You are an expert Kenyan local guide. Write a location description for "${locationName}" in ${subCounty || ''}, ${county || ''} Kenya. This description will appear on a directory page for "${niche}" businesses. Focus on what makes this location relevant for ${niche} customers. Include local context — transportation, landmarks, community feel. Use third person. No markdown. No exclamation points.\n\nCRITICAL RULES:\n1. MAXIMUM 100 words.\n2. Break into exactly 2 short paragraphs using two line breaks (\\n\\n).\n3. Paragraph 1: Town and accessibility. Paragraph 2: Vibe for ${niche}.`;
+  const prompt = `You are an expert Kenyan local guide. Write a location description for "${locationName}" in ${subCounty || ''}, ${county || ''} Kenya. This description will appear on a directory page for "${niche}" businesses. Focus on what makes this location relevant for ${niche} customers. Include local context — transportation, landmarks, community feel. Use third person. No markdown. No exclamation points.\n\nCRITICAL RULES:\n1. MAXIMUM 100 words.\n2. Break into exactly 2 short paragraphs using two line breaks (\\n\\n).\n3. Paragraph 1: Town and accessibility. Paragraph 2: Vibe for ${niche}.\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
   try {
     const text = await callAI(prompt);
@@ -316,7 +316,7 @@ exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 })
 exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
-  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.`;
+  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
   try {
     const text = await callAI(prompt);
@@ -335,7 +335,7 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
   const ownerStory = listingData.ownerStory || '';
   const niche = listingData.priceCategory || listingData.niche || 'business';
 
-  const fullPrompt = `You are an expert local SEO copywriter and directory content strategist specializing in Kenyan local business reviews. Generate highly authoritative, helpful, human-first directory blog posts.\n\nCRITICAL OUTPUT FORMATTING RULES:\n1. Separate output into exactly three clearly labeled sections: [BLOG TITLE], [BLOG EXCERPT], and [BLOG BODY].\n2. [BLOG TITLE]: Punchy, SEO-optimized title with target keyword.\n3. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n4. [BLOG BODY]: Clean Markdown (## for subheadings). Target 400-600 words.\n\nKEYWORD RULES: Target keyword is "${keyword}". Use naturally.\nSTANDOUT FEATURE: Anchor around "${standout}".\nOWNER STORY: Weave in "${ownerStory}".\nNICHE TONE: This is a "${niche}" business. Match tone accordingly.\nANTI-ROBOTIC: Third person. Kenyan context (matatu, boda boda, M-Pesa). Honest. No exclamation points. No "nestled in the heart of".\n\nBUSINESS DETAILS:\n${JSON.stringify(listingData, null, 2)}\n\nOutput ONLY the three sections.`;
+  const fullPrompt = `You are an expert local SEO copywriter and directory content strategist specializing in Kenyan local business reviews. Generate highly authoritative, helpful, human-first directory blog posts.\n\nCRITICAL OUTPUT FORMATTING RULES:\n1. Separate output into exactly three clearly labeled sections: [BLOG TITLE], [BLOG EXCERPT], and [BLOG BODY].\n2. [BLOG TITLE]: Punchy, SEO-optimized title with target keyword.\n3. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n4. [BLOG BODY]: Clean Markdown (## for subheadings). Target 400-600 words.\n\nKEYWORD RULES: Target keyword is "${keyword}". Use naturally.\nSTANDOUT FEATURE: Anchor around "${standout}".\nOWNER STORY: Weave in "${ownerStory}".\nNICHE TONE: This is a "${niche}" business. Match tone accordingly.\nANTI-ROBOTIC: Third person. Kenyan context (matatu, boda boda, M-Pesa). Honest. No exclamation points. No "nestled in the heart of".\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nBUSINESS DETAILS:\n${JSON.stringify(listingData, null, 2)}\n\nOutput ONLY the three sections.`;
 
   try {
     const text = await callAI(fullPrompt);
@@ -353,7 +353,7 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
-  const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]`;
+  const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
   try {
     const text = await callAI(prompt, true);
@@ -383,7 +383,7 @@ exports.generatePhotoAltText = functions.runWith({ timeoutSeconds: 120 }).https.
 exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   const { nicheName, fields } = data;
-  const prompt = `You are a Master UI/UX Architect. Generate a strict JSON layout for a "${nicheName}" directory based on UX Philosophy: Human Task First (Orient -> Decide -> Act -> Deepen), Unknown Means No, Decision Facts Up Top, Progressive Disclosure, Compact Cards.\nFIELDS:\n${JSON.stringify(fields, null, 2)}\nGenerate JSON with "directoryCard" (max 5 keys, include thumbnail, name, priceCategory) and "listingPage" (array of sections: hero, decision_facts, primary_actions, details_table, amenities, location, deep_content).\nOutput ONLY valid JSON: {"directoryCard": ["thumbnail", "name"], "listingPage": [{"section": "hero", "fields": []}]}`;
+  const prompt = `You are a Master UI/UX Architect. Generate a strict JSON layout for a "${nicheName}" directory based on UX Philosophy: Human Task First (Orient -> Decide -> Act -> Deepen), Unknown Means No, Decision Facts Up Top, Progressive Disclosure, Compact Cards.\nFIELDS:\n${JSON.stringify(fields, null, 2)}\nGenerate JSON with "directoryCard" (max 5 keys, include thumbnail, name, priceCategory) and "listingPage" (array of sections: hero, decision_facts, primary_actions, details_table, amenities, location, deep_content).\n\nCRITICAL RULE: You MUST populate the "fields" array in each section with the exact "fieldName" strings from the provided FIELDS list. For example, if a field is "roomTypes", put "roomTypes" in the "fields" array. NEVER leave the "fields" array empty unless the section truly has no fields (like hero or primary_actions).\n\nOutput ONLY valid JSON: {"directoryCard": ["thumbnail", "name", "priceCategory"], "listingPage": [{"section": "hero", "fields": []}, {"section": "decision_facts", "fields": ["amenities", "roomTypes"]}]}`;
 
   try {
     const text = await callAI(prompt, true);
@@ -445,7 +445,8 @@ INTELLIGENT REASONING & FORMATTING RULES:
    - WhatsApp: <a href="https://wa.me/${whatsapp}">Chat on WhatsApp</a>
 3. If the user asks where to find it, use a clickable link to the business page if applicable, or just describe the location.
 4. If the answer is completely missing from the context, you MUST say EXACTLY: "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at <a href="tel:${cleanPhone}">${phone}</a>."
-5. Keep the answer conversational and concise (2-3 sentences maximum).`;
+5. Keep the answer conversational and concise (2-3 sentences maximum).
+6. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
   }
   else if (mode === 'directory' && directoryData) {
     const niche = directoryData.nicheDisplay || 'businesses';
@@ -481,7 +482,8 @@ INTELLIGENT REASONING & FORMATTING RULES:
    - If there are 4 or more listings, list ONLY the FIRST 3. 
    - IMMEDIATELY AFTER the first 3, you MUST add this exact sentence: "There are ${totalListings - 3} more listings available. You can view all of them here: <a href='${directoryUrl}'>View Full Directory</a>." This keeps the chat clean and links to the full list.
 5. If you cannot answer, say: "I don't have that information in this directory. Please browse the listings above or contact them directly."
-6. Keep the answer conversational, direct, and concise (2-4 sentences maximum).`;
+6. Keep the answer conversational, direct, and concise (2-4 sentences maximum).
+7. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
   } 
   else if (mode === 'homepage') {
     const indexDoc = await admin.firestore().collection('system').doc('semantic_index').get();
@@ -697,7 +699,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
     try {
       // Step 1: Business Summary
       if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp'].includes(f))) {
-        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.`;
+        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
         
         const summaryText = await callAI(summaryPrompt);
         mergedListing.summary = summaryText.trim();
@@ -705,7 +707,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
       }
 
       // Step 2: FAQs
-      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]`;
+      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
       
       try {
         const faqText = await callAI(faqPrompt, true);
@@ -717,7 +719,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
       } catch (e) { console.warn('FAQ regeneration failed:', e.message); }
 
       // Step 3: Blog
-      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nOutput ONLY the three sections.`;
+      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nOutput ONLY the three sections.`;
       
       try {
         const blogText = await callAI(blogPrompt);
