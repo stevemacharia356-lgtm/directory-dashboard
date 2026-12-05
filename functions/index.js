@@ -11,9 +11,13 @@ admin.initializeApp();
 // SECURITY & AUTH HELPERS
 // ============================================
 const ADMIN_UID = "heFanMcMYmez1ygwy1wDsga7OEv1";
+const ADMIN_EMAIL = "stevemacharia356@gmail.com";
 
 function isAdmin(context) {
-  return context.auth && context.auth.uid === ADMIN_UID;
+  return context.auth && (
+    context.auth.uid === ADMIN_UID ||
+    (context.auth.token && context.auth.token.admin === true)
+  );
 }
 
 async function verifyListingOwnership(context, listingId, directoryId) {
@@ -21,7 +25,7 @@ async function verifyListingOwnership(context, listingId, directoryId) {
   if (isAdmin(context)) return true;
 
   if (!listingId || !directoryId) {
-    throw new functions.https.HttpsError('invalid-argument', 'listingId and directoryId are required for ownership verification.');
+    throw new functions.https.HttpsError('invalid-argument', 'listingId and directoryId are required.');
   }
 
   const dirDoc = await admin.firestore().collection('directories').doc(directoryId).get();
@@ -99,8 +103,17 @@ async function callGemini(prompt, isJson = false, base64Image = null, mimeType =
   return result.candidates?.[0]?.content?.parts?.[0]?.text || '';
 }
 
+async function callAI(prompt, isJson = false, base64Image = null, mimeType = null) {
+  try {
+    return await callDeepSeek(prompt, isJson, base64Image, mimeType);
+  } catch (e) {
+    console.warn('DeepSeek failed, falling back to Gemini:', e.message);
+    return await callGemini(prompt, isJson, base64Image, mimeType);
+  }
+}
+
 // ============================================
-// IMAGE PROCESSING
+// 1. IMAGE PROCESSING
 // ============================================
 exports.processImage = functions.storage.object().onFinalize(async (object) => {
   const filePath = object.name;
@@ -184,6 +197,9 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
   }
 });
 
+// ============================================
+// 2. TRIGGER GITHUB BUILD
+// ============================================
 exports.triggerPublish = functions.https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   
@@ -204,7 +220,7 @@ exports.triggerPublish = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// SEMANTIC INDEX BUILDER (THE "BRAIN" FILE)
+// 3. SEMANTIC INDEX BUILDER
 // ============================================
 exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
@@ -265,43 +281,52 @@ exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// AI FUNCTIONS (WITH TIMEOUTS & OWNER GUARDS)
+// 4. AI: GENERATE NICHE FIELDS
 // ============================================
-
 exports.getNicheFields = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   const { nicheName } = data;
   const prompt = `You are an expert directory content strategist for Kenyan businesses. A user wants to create a directory listing for a "${nicheName}" business. Generate a list of 6-8 essential fields that should be collected for this type of business. For each field, specify: fieldName (camelCase), label (human-readable), inputType (text, number, dropdown, or checkbox-group), required (true/false), and options (array of strings for dropdown or checkbox-group, empty for text/number).\n\nCRITICAL RULES:\n1. NEVER include location, county, town, or address fields.\n2. NEVER use "toggle" input type.\n3. NEVER include "Other" as a dropdown option.\n4. Do NOT create negative questions. Create a positive checkbox-group instead.\n5. NEVER include Price fields.\n\nIMPORTANT: Return ONLY valid JSON in this format:\n[{"fieldName":"example","label":"Example Label","inputType":"text","required":true,"options":[]}]`;
 
-  let text = '';
-  try { text = await callGemini(prompt, true); } catch (e) { text = await callDeepSeek(prompt, true); }
   try {
+    const text = await callAI(prompt, true);
     const jsonMatch = text.match(/\[[\s\S]*\]/);
     if (!jsonMatch) throw new Error('Failed to parse JSON');
     return { fields: JSON.parse(jsonMatch[0]) };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
+// ============================================
+// 5. AI: GENERATE LOCATION DESCRIPTION
+// ============================================
 exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   const { locationName, county, subCounty, niche } = data;
   const prompt = `You are an expert Kenyan local guide. Write a location description for "${locationName}" in ${subCounty || ''}, ${county || ''} Kenya. This description will appear on a directory page for "${niche}" businesses. Focus on what makes this location relevant for ${niche} customers. Include local context — transportation, landmarks, community feel. Use third person. No markdown. No exclamation points.\n\nCRITICAL RULES:\n1. MAXIMUM 100 words.\n2. Break into exactly 2 short paragraphs using two line breaks (\\n\\n).\n3. Paragraph 1: Town and accessibility. Paragraph 2: Vibe for ${niche}.`;
 
-  let text = '';
-  try { text = await callGemini(prompt); } catch (e) { text = await callDeepSeek(prompt); }
-  return { description: text.trim() };
+  try {
+    const text = await callAI(prompt);
+    return { description: text.trim() };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
+// ============================================
+// 6. AI: GENERATE BUSINESS SUMMARY
+// ============================================
 exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
   const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.`;
 
-  let text = '';
-  try { text = await callGemini(prompt); } catch (e) { text = await callDeepSeek(prompt); }
-  return { summary: text.trim() };
+  try {
+    const text = await callAI(prompt);
+    return { summary: text.trim() };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
+// ============================================
+// 7. AI: GENERATE BLOG
+// ============================================
 exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
@@ -312,10 +337,8 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 
   const fullPrompt = `You are an expert local SEO copywriter and directory content strategist specializing in Kenyan local business reviews. Generate highly authoritative, helpful, human-first directory blog posts.\n\nCRITICAL OUTPUT FORMATTING RULES:\n1. Separate output into exactly three clearly labeled sections: [BLOG TITLE], [BLOG EXCERPT], and [BLOG BODY].\n2. [BLOG TITLE]: Punchy, SEO-optimized title with target keyword.\n3. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n4. [BLOG BODY]: Clean Markdown (## for subheadings). Target 400-600 words.\n\nKEYWORD RULES: Target keyword is "${keyword}". Use naturally.\nSTANDOUT FEATURE: Anchor around "${standout}".\nOWNER STORY: Weave in "${ownerStory}".\nNICHE TONE: This is a "${niche}" business. Match tone accordingly.\nANTI-ROBOTIC: Third person. Kenyan context (matatu, boda boda, M-Pesa). Honest. No exclamation points. No "nestled in the heart of".\n\nBUSINESS DETAILS:\n${JSON.stringify(listingData, null, 2)}\n\nOutput ONLY the three sections.`;
 
-  let text = '';
-  try { text = await callGemini(fullPrompt); } catch (e) { text = await callDeepSeek(fullPrompt); }
-
   try {
+    const text = await callAI(fullPrompt);
     const titleMatch = text.match(/\[BLOG TITLE\]\s*([\s\S]*?)(?=\[BLOG EXCERPT\])/i);
     const excerptMatch = text.match(/\[BLOG EXCERPT\]\s*([\s\S]*?)(?=\[BLOG BODY\])/i);
     const bodyMatch = text.match(/\[BLOG BODY\]\s*([\s\S]*?)$/i);
@@ -324,38 +347,46 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
+// ============================================
+// 8. AI: GENERATE FAQs
+// ============================================
 exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
   const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]`;
 
-  let text = '';
-  try { text = await callGemini(prompt, true); } catch (e) { text = await callDeepSeek(prompt, true); }
   try {
+    const text = await callAI(prompt, true);
     const jsonMatch = text.match(/\[[\s\S]*\]/);
     if (!jsonMatch) throw new Error('Failed to parse JSON FAQs');
     return { faqs: JSON.parse(jsonMatch[0]) };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
+// ============================================
+// 9. AI: GENERATE PHOTO ALT TEXT
+// ============================================
 exports.generatePhotoAltText = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { imageBase64, mimeType, businessName, niche } = data;
   const prompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}". Describe exactly what is visible. Do NOT invent features. Output ONLY the string.`;
 
-  let text = '';
-  try { text = await callGemini(prompt, false, imageBase64, mimeType); } catch (e) { text = await callDeepSeek(prompt, false, imageBase64, mimeType); }
-  return { altText: text.trim() };
+  try {
+    const text = await callAI(prompt, false, imageBase64, mimeType);
+    return { altText: text.trim() };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
+// ============================================
+// 10. AI: GENERATE NICHE LAYOUT
+// ============================================
 exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
   const { nicheName, fields } = data;
   const prompt = `You are a Master UI/UX Architect. Generate a strict JSON layout for a "${nicheName}" directory based on UX Philosophy: Human Task First (Orient -> Decide -> Act -> Deepen), Unknown Means No, Decision Facts Up Top, Progressive Disclosure, Compact Cards.\nFIELDS:\n${JSON.stringify(fields, null, 2)}\nGenerate JSON with "directoryCard" (max 5 keys, include thumbnail, name, priceCategory) and "listingPage" (array of sections: hero, decision_facts, primary_actions, details_table, amenities, location, deep_content).\nOutput ONLY valid JSON: {"directoryCard": ["thumbnail", "name"], "listingPage": [{"section": "hero", "fields": []}]}`;
 
-  let text = '';
-  try { text = await callGemini(prompt, true); } catch (e) { text = await callDeepSeek(prompt, true); }
   try {
+    const text = await callAI(prompt, true);
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error('Failed to parse JSON layout');
     return { layout: JSON.parse(jsonMatch[0]) };
@@ -363,7 +394,7 @@ exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.o
 });
 
 // ============================================
-// ASK DIRECTORY ASSISTANT (CONVERSATIONAL + CLICKABLE)
+// 11. ASK DIRECTORY ASSISTANT
 // ============================================
 exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   const { question, mode, listingData, directoryData, relatedDirectories, chatHistory } = data;
@@ -483,79 +514,14 @@ INTELLIGENT SEMANTIC REASONING & FORMATTING RULES:
     throw new functions.https.HttpsError('invalid-argument', 'Invalid mode or missing data.');
   }
 
-  let text = '';
   try {
-    text = await callDeepSeek(prompt, false);
-  } catch (deepseekError) {
-    console.warn('DeepSeek failed, falling back to Gemini:', deepseekError.message);
-    text = await callGemini(prompt, false);
-  }
-
-  return { answer: text.trim() };
+    const text = await callAI(prompt, false);
+    return { answer: text.trim() };
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
 
 // ============================================
-// ONE-TIME MIGRATION: Add ownerUid + coOwnerUids to all listings
-// ============================================
-exports.migrateAddOwnerFields = functions.https.onCall(async (data, context) => {
-  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-
-  try {
-    const dirsSnapshot = await admin.firestore().collection('directories').get();
-    let updated = 0;
-    let skipped = 0;
-    let totalListings = 0;
-    let totalDirectories = 0;
-
-    for (const dirDoc of dirsSnapshot.docs) {
-      const d = dirDoc.data();
-      const listings = d.listings || [];
-      if (listings.length === 0) continue;
-
-      totalDirectories++;
-      let mutated = false;
-      const newListings = listings.map(listing => {
-        totalListings++;
-        const hasOwnerUid = Object.prototype.hasOwnProperty.call(listing, 'ownerUid');
-        const hasCoOwners = Object.prototype.hasOwnProperty.call(listing, 'coOwnerUids');
-
-        if (hasOwnerUid && hasCoOwners) {
-          skipped++;
-          return listing;
-        }
-
-        mutated = true;
-        updated++;
-        return {
-          ...listing,
-          ownerUid: hasOwnerUid ? listing.ownerUid : null,
-          coOwnerUids: hasCoOwners ? listing.coOwnerUids : []
-        };
-      });
-
-      if (mutated) {
-        await dirDoc.ref.update({ listings: newListings });
-      }
-    }
-
-    console.log(`Migration complete: ${updated} updated, ${skipped} skipped, ${totalListings} total listings across ${totalDirectories} directories`);
-
-    return {
-      success: true,
-      updated,
-      skipped,
-      totalListings,
-      totalDirectories,
-      message: `Added ownerUid + coOwnerUids to ${updated} listings. ${skipped} already had them.`
-    };
-  } catch (error) {
-    console.error('Migration failed:', error);
-    throw new functions.https.HttpsError('internal', error.message);
-  }
-});
-
-// ============================================
-// ADMIN CLAIMS MANAGEMENT (NEW)
+// 12. ADMIN: GET CLAIMS
 // ============================================
 exports.adminGetClaims = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -572,6 +538,9 @@ exports.adminGetClaims = functions.https.onCall(async (data, context) => {
   }
 });
 
+// ============================================
+// 13. ADMIN: APPROVE CLAIM
+// ============================================
 exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
   
@@ -586,9 +555,21 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
     if (!dirDoc.exists) throw new Error("Directory not found.");
 
     const listings = dirDoc.data().listings || [];
+    const now = new Date();
+    const trialEnd = new Date(now.getTime() + (14 * 24 * 60 * 60 * 1000));
+
     const updatedListings = listings.map(l => {
       if (l.id === listingId || l.slug === listingId) {
-        return { ...l, ownerUid: ownerUid, verified: true };
+        return { 
+          ...l, 
+          ownerUid: ownerUid, 
+          verified: true,
+          trialStartedAt: now.toISOString(),
+          trialEndsAt: trialEnd.toISOString(),
+          actionsLocked: false,
+          aiUpdateCount: 0,
+          aiUpdateResetAt: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString()
+        };
       }
       return l;
     });
@@ -596,7 +577,7 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
     await dirRef.update({ listings: updatedListings });
     await admin.firestore().collection('claims').doc(claimId).update({ 
       status: 'approved', 
-      approvedAt: new Date().toISOString() 
+      approvedAt: now.toISOString() 
     });
 
     return { success: true };
@@ -606,38 +587,179 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// DYNAMIC AI IMAGE GENERATION FOR OWNER DIRECTORIES
+// 14. ADMIN: SET CUSTOM CLAIM (Failsafe)
 // ============================================
-exports.generateDynamicDirectoryImage = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  const { niche, exactLocation, county } = data;
-  if (!niche || !exactLocation) {
-    throw new functions.https.HttpsError('invalid-argument', 'Niche and exact location are required.');
+exports.setAdminClaim = functions.https.onCall(async (data, context) => {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
+  
+  if (context.auth.uid !== ADMIN_UID || context.auth.token.email !== ADMIN_EMAIL) {
+    throw new functions.https.HttpsError('permission-denied', 'Access denied. Master admin only.');
   }
 
   try {
-    const prompt = `A realistic, beautiful, high-quality local photo of a ${niche} in ${exactLocation}, ${county}, Kenya. Natural lighting, professional photography.`;
-    const encodedPrompt = encodeURIComponent(prompt);
-    
-    const randomSeed = Math.floor(Math.random() * 1000000);
-    const imageUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1200&height=800&nologo=true&seed=${randomSeed}`;
-
-    const altTextPrompt = `Write a short, descriptive, SEO-friendly alt text (max 15 words) for an image of a ${niche} in ${exactLocation}, ${county}. Output ONLY the string.`;
-    
-    let altText = `${niche} in ${exactLocation}, ${county}`;
-    try {
-      altText = await callDeepSeek(altTextPrompt);
-    } catch (e) {
-      altText = await callGemini(altTextPrompt);
-    }
-
-    return {
-      success: true,
-      imageUrl: imageUrl,
-      altText: altText.trim()
-    };
-
+    await admin.auth().setCustomUserClaims(context.auth.uid, { admin: true });
+    return { success: true, message: "Custom claim set successfully." };
   } catch (error) {
-    console.error('Dynamic image generation failed:', error);
     throw new functions.https.HttpsError('internal', error.message);
   }
+});
+
+// ============================================
+// 15. AI: SANITIZE OWNER INPUT (Typo Catcher)
+// ============================================
+exports.sanitizeOwnerInput = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  
+  const { fields } = data;
+  if (!fields || typeof fields !== 'object') {
+    throw new functions.https.HttpsError('invalid-argument', 'Fields object required.');
+  }
+
+  const prompt = `You are a professional proofreader for Kenyan business listings. Review the following text fields for typos, spelling errors, capitalization issues, and grammar mistakes.
+
+FIELDS:
+${JSON.stringify(fields, null, 2)}
+
+RULES:
+1. Fix ONLY obvious typos, misspellings, and capitalization errors.
+2. Do NOT rewrite sentences or change the meaning.
+3. Do NOT change Kenyan-specific terms, brand names, or local words.
+4. Preserve the original tone and style.
+5. If no issues found, return the original text.
+
+Return ONLY valid JSON in this format:
+{
+  "hasIssues": true/false,
+  "corrected": { same keys as input, with corrected values },
+  "issues": [
+    { "field": "fieldName", "original": "...", "corrected": "...", "type": "typo|capitalization|grammar" }
+  ]
+}`;
+
+  try {
+    const text = await callAI(prompt, true);
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) throw new Error('Failed to parse JSON');
+    return JSON.parse(jsonMatch[0]);
+  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
+});
+
+// ============================================
+// 16. OWNER: SMART UPDATE PIPELINE
+// ============================================
+exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
+
+  const { listingId, directoryId, newData } = data;
+  if (!listingId || !directoryId || !newData) {
+    throw new functions.https.HttpsError('invalid-argument', 'Missing required fields.');
+  }
+
+  const dirRef = admin.firestore().collection('directories').doc(directoryId);
+  const dirDoc = await dirRef.get();
+  if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
+
+  const dirData = dirDoc.data();
+  const listings = dirData.listings || [];
+  const listingIndex = listings.findIndex(l => l.id === listingId || l.slug === listingId);
+  if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
+
+  const oldListing = listings[listingIndex];
+
+  // Check AI quota
+  const now = new Date();
+  let aiUpdateCount = oldListing.aiUpdateCount || 0;
+  let aiUpdateResetAt = oldListing.aiUpdateResetAt ? new Date(oldListing.aiUpdateResetAt) : null;
+
+  if (!aiUpdateResetAt || now > aiUpdateResetAt) {
+    aiUpdateCount = 0;
+    aiUpdateResetAt = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  }
+
+  const quotaExceeded = aiUpdateCount >= 5;
+
+  // Merge new data
+  const mergedListing = { ...oldListing, ...newData, lastEditedAt: now.toISOString() };
+
+  // Determine what changed
+  const aiTriggerFields = ['name', 'summary', 'phone', 'phoneDisplay', 'whatsapp', 'directions', 'hours', 'nicheSpecific'];
+  const changedFields = [];
+  aiTriggerFields.forEach(field => {
+    const oldVal = JSON.stringify(oldListing[field] || null);
+    const newVal = JSON.stringify(mergedListing[field] || null);
+    if (oldVal !== newVal) changedFields.push(field);
+  });
+
+  const willRunAI = changedFields.length > 0 && !quotaExceeded;
+  const functionsRun = [];
+
+  if (willRunAI) {
+    try {
+      // Step 1: Business Summary
+      if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp'].includes(f))) {
+        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.`;
+        
+        const summaryText = await callAI(summaryPrompt);
+        mergedListing.summary = summaryText.trim();
+        functionsRun.push('generateBusinessSummary');
+      }
+
+      // Step 2: FAQs
+      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]`;
+      
+      try {
+        const faqText = await callAI(faqPrompt, true);
+        const faqMatch = faqText.match(/\[[\s\S]*\]/);
+        if (faqMatch) {
+          mergedListing.faqs = JSON.parse(faqMatch[0]);
+          functionsRun.push('generateFAQs');
+        }
+      } catch (e) { console.warn('FAQ regeneration failed:', e.message); }
+
+      // Step 3: Blog
+      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nOutput ONLY the three sections.`;
+      
+      try {
+        const blogText = await callAI(blogPrompt);
+        const titleMatch = blogText.match(/\[BLOG TITLE\]\s*([\s\S]*?)(?=\[BLOG EXCERPT\])/i);
+        const excerptMatch = blogText.match(/\[BLOG EXCERPT\]\s*([\s\S]*?)(?=\[BLOG BODY\])/i);
+        const bodyMatch = blogText.match(/\[BLOG BODY\]\s*([\s\S]*?)$/i);
+        if (titleMatch && excerptMatch && bodyMatch) {
+          mergedListing.blog = {
+            title: titleMatch[1].trim(),
+            excerpt: excerptMatch[1].trim(),
+            body: bodyMatch[1].trim(),
+            lastModified: now.toISOString()
+          };
+          functionsRun.push('generateBlog');
+        }
+      } catch (e) { console.warn('Blog regeneration failed:', e.message); }
+
+      // Increment AI counter
+      mergedListing.aiUpdateCount = aiUpdateCount + 1;
+      mergedListing.aiUpdateResetAt = aiUpdateResetAt.toISOString();
+      mergedListing.lastAiUpdateAt = now.toISOString();
+
+    } catch (aiError) {
+      console.error('AI pipeline error:', aiError);
+    }
+  }
+
+  // Save the merged listing
+  listings[listingIndex] = mergedListing;
+  await dirRef.update({ listings: listings });
+
+  return {
+    success: true,
+    aiRan: willRunAI,
+    quotaExceeded: quotaExceeded,
+    changedFields: changedFields,
+    functionsRun: functionsRun,
+    aiUpdateCount: mergedListing.aiUpdateCount || aiUpdateCount,
+    message: quotaExceeded 
+      ? `Data saved. Monthly AI limit (5/5) reached. AI content will not update until next month.`
+      : willRunAI 
+        ? `Data saved. AI content updated: ${functionsRun.join(', ')}`
+        : `Data saved. No AI-triggering fields changed.`
+  };
 });
