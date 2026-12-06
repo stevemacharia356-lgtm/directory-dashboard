@@ -73,10 +73,6 @@ async function showListingForm(directorySlug, listingId) {
         <button class="btn-secondary" id="btnGenThumbnailAlt" onclick="generateThumbnailAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button>
       </div>
 
-      <h3 style="margin-top:1.5rem;">Photo Gallery (Claimed Only)</h3>
-      <div id="galleryContainer"></div>
-      <button class="btn-secondary" onclick="addGalleryCategory()">+ Add Photo Category</button>
-
       <h3 style="margin-top:1.5rem;">${dirData.nicheDisplay} Specific Details</h3>
       <div id="nicheSpecificContainer"><p style="color:#666;">Loading fields...</p></div>
 
@@ -132,13 +128,11 @@ async function showListingForm(directorySlug, listingId) {
   window._existingThumbnail = existingListing?.thumbnail || '';
   window._existingThumbnailStatus = existingListing?.thumbnailStatus || 'pending';
   window._existingListingId = existingListing?.id || '';
-
-  if (existingListing?.gallery && existingListing.gallery.length > 0) {
-    existingListing.gallery.forEach((cat, idx) => {
-      addGalleryCategoryWithData(cat.category, cat.photos, idx);
-    });
-  }
-  window._galleryCounter = existingListing?.gallery ? existingListing.gallery.length : 0;
+  window._existingOwnerUid = existingListing?.ownerUid || null; // Preserve existing owner
+  window._existingCoOwnerUids = existingListing?.coOwnerUids || []; // Preserve existing co-owners
+  // FULL SNAPSHOT (V3.4): the save spreads this so trial/quota/lock and any
+  // future fields survive every Admin save. Gallery is preserved through it.
+  window._existingListing = existingListing ? JSON.parse(JSON.stringify(existingListing)) : null;
 }
 
 async function generateSummary() {
@@ -307,91 +301,6 @@ async function generateThumbnailAlt() {
   }
 }
 
-function addGalleryCategoryWithData(categoryName, photos, catIdx) {
-  const container = document.getElementById('galleryContainer');
-  const div = document.createElement('div');
-  div.className = 'gallery-category';
-  div.id = 'galleryCat' + catIdx;
-  div.style.border = '1px solid #e0e0e0';
-  div.style.borderRadius = '8px';
-  div.style.padding = '0.75rem';
-  div.style.margin = '0.5rem 0';
-  let photosHtml = '';
-  photos.forEach(photo => {
-    photosHtml += '<img src="' + photo.src + '" alt="' + (photo.alt || '') + '" style="width:100px; height:75px; object-fit:cover; border-radius:4px;" data-url="' + photo.src + '" data-alt="' + (photo.alt || '') + '">';
-  });
-  div.innerHTML = '<div style="display:flex; gap:0.5rem; align-items:center; margin-bottom:0.5rem;"><input type="text" value="' + (categoryName || '') + '" placeholder="Category name" style="flex:1; font-weight:600;"><button class="btn-danger" onclick="this.parentElement.parentElement.remove()">Remove</button></div><div class="gallery-photos" style="display:flex; flex-wrap:wrap; gap:0.5rem;">' + photosHtml + '</div><button class="btn-secondary" onclick="addSinglePhoto(' + catIdx + ')">+ Add Photo</button><input type="file" id="photoInput' + catIdx + '" accept="image/*" style="display:none;" onchange="uploadSinglePhoto(this, ' + catIdx + ')">';
-  container.appendChild(div);
-}
-
-function addGalleryCategory() {
-  const container = document.getElementById('galleryContainer');
-  const idx = window._galleryCounter || 0;
-  const div = document.createElement('div');
-  div.className = 'gallery-category';
-  div.id = 'galleryCat' + idx;
-  div.style.border = '1px solid #e0e0e0';
-  div.style.borderRadius = '8px';
-  div.style.padding = '0.75rem';
-  div.style.margin = '0.5rem 0';
-  div.innerHTML = '<div style="display:flex; gap:0.5rem; align-items:center; margin-bottom:0.5rem;"><input type="text" placeholder="Category name" style="flex:1; font-weight:600;"><button class="btn-danger" onclick="this.parentElement.parentElement.remove()">Remove</button></div><div class="gallery-photos" style="display:flex; flex-wrap:wrap; gap:0.5rem;"></div><button class="btn-secondary" onclick="addSinglePhoto(' + idx + ')">+ Add Photo</button><input type="file" id="photoInput' + idx + '" accept="image/*" style="display:none;" onchange="uploadSinglePhoto(this, ' + idx + ')">';
-  container.appendChild(div);
-  window._galleryCounter = idx + 1;
-}
-
-function addSinglePhoto(catIdx) { document.getElementById('photoInput' + catIdx).click(); }
-
-async function uploadSinglePhoto(input, catIdx) {
-  const file = input.files[0];
-  if (!file) return;
-  const categoryDiv = document.getElementById('galleryCat' + catIdx);
-  if (!categoryDiv) return;
-  const photosContainer = categoryDiv.querySelector('.gallery-photos');
-
-  try {
-    const imageUrl = await uploadAnyImage(file, 'galleries/' + Date.now() + '-' + file.name, '');
-
-    // Auto-generate alt text via Gemini Vision
-    let altText = '';
-    try {
-      const { base64, mimeType } = await fileToBase64(file);
-      const businessName = document.getElementById('listingName').value.trim() || 'Business';
-      const niche = window._dirNiche || '';
-      const genFn = functions.httpsCallable('generatePhotoAltText');
-      const altResult = await genFn({ imageBase64: base64, mimeType: mimeType, businessName: businessName, niche: niche });
-      altText = altResult.data.altText || '';
-    } catch (altError) {
-      console.error('Gallery alt text generation failed:', altError);
-    }
-
-    const img = document.createElement('img');
-    img.src = imageUrl;
-    img.alt = altText;
-    img.style.width = '100px';
-    img.style.height = '75px';
-    img.style.objectFit = 'cover';
-    img.style.borderRadius = '4px';
-    img.dataset.url = imageUrl;
-    img.dataset.alt = altText;
-    photosContainer.appendChild(img);
-  } catch (error) { console.error('Gallery photo upload failed:', error); }
-  input.value = '';
-}
-
-function collectGalleryData() {
-  const categories = [];
-  const categoryDivs = document.querySelectorAll('.gallery-category');
-  categoryDivs.forEach(div => {
-    const categoryInput = div.querySelector('input[type="text"]');
-    const categoryName = categoryInput ? categoryInput.value.trim() : '';
-    const photos = [];
-    const photoImgs = div.querySelectorAll('.gallery-photos img');
-    photoImgs.forEach(img => { photos.push({ src: img.dataset.url || img.src, alt: img.dataset.alt || img.alt || '' }); });
-    if (categoryName && photos.length > 0) categories.push({ category: categoryName, photos: photos });
-  });
-  return categories;
-}
-
 function addListingFaqRow() {
   const container = document.getElementById('listingFaqsContainer');
   const idx = container.children.length;
@@ -424,7 +333,6 @@ async function saveListing(directorySlug, listingId) {
     const blogKeyword = document.getElementById('blogKeyword').value.trim();
     const blogStandout = document.getElementById('blogStandout').value.trim();
     const blogOwnerStory = document.getElementById('blogOwnerStory').value.trim();
-    const gallery = collectGalleryData();
 
     if (!name) { console.warn('Business name required'); if (btn) { btn.disabled = false; btn.textContent = 'Save Listing'; } return; }
 
@@ -433,15 +341,27 @@ async function saveListing(directorySlug, listingId) {
     const now = new Date().toISOString();
     const existingThumbnail = window._existingThumbnail || '';
 
-    const listingData = {
+    // Get existing owner data (to preserve it if editing an already-claimed listing)
+    const existingOwnerUid = window._existingOwnerUid || null;
+    const existingCoOwnerUids = window._existingCoOwnerUids || [];
+
+    // PRESERVATION (V3.4): start from a deep copy of the stored listing so
+    // trial dates, actionsLocked, AI quota fields, gallery and any future
+    // fields survive the save. Only edited fields are overridden below.
+    const base = window._existingListing ? JSON.parse(JSON.stringify(window._existingListing)) : {};
+
+    const listingData = Object.assign({}, base, {
       id: id, name: name, slug: slug, verified: verified, 
+      ownerUid: existingOwnerUid, // Preserve existing, or null if new
+      coOwnerUids: existingCoOwnerUids, // Preserve existing, or [] if new
       summary: summary, thumbnail: existingThumbnail, thumbnailAlt: photoAlt, thumbnailStatus: 'ready',
       phone: phone, phoneDisplay: phoneDisplay, whatsapp: whatsapp, whatsappMessage: whatsappMessage,
-      directions: directions, coordinates: { lat: lat, lng: lng }, faqs: [], gallery: gallery,
+      directions: directions, coordinates: { lat: lat, lng: lng }, faqs: [],
+      gallery: base.gallery || [], // Gallery is owned by the Owner Dashboard now
       blogKeyword: blogKeyword, blogStandout: blogStandout, blogOwnerStory: blogOwnerStory,
       blog: { title: blogTitle || '', slug: (blogTitle || 'review').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), excerpt: blogExcerpt || '', body: blogBody || '', lastModified: now },
       nicheSpecific: window._nicheForm ? window._nicheForm.getValues() : {}, lastEditedAt: now
-    };
+    });
 
     const faqContainer = document.getElementById('listingFaqsContainer');
     if (faqContainer) {
