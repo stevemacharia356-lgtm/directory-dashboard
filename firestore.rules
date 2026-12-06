@@ -2,8 +2,14 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // ADMIN CHECK (FIXED): the custom claim is the primary source of truth —
+    // it cannot be mistyped. The correct UID is kept only as a fallback so a
+    // lost claim can never lock you out of your own database.
     function isAdmin() {
-      return request.auth != null && request.auth.uid == "heFanMcMYmez1ygwy1wDsga7OEv1";
+      return request.auth != null && (
+        request.auth.token.admin == true ||
+        request.auth.uid == "HeFAnMcMYmezlygWylwOSga7OEv1"
+      );
     }
 
     match /directories/{directoryId} {
