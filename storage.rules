@@ -4,9 +4,14 @@ service firebase.storage {
     // 1. Public can read any image (needed for the live website)
     allow read: if true;
 
-    // 2. Admin can do anything
+    // 2. Admin can do anything.
+    //    Claim-based (typo-proof); the CORRECT UID kept only as a fallback
+    //    so a lost claim can never lock you out of your own bucket.
     function isAdmin() {
-      return request.auth != null && request.auth.uid == "heFanMcMYmez1ygwy1wDsga7OEv1";
+      return request.auth != null && (
+        request.auth.token.admin == true ||
+        request.auth.uid == "HeFAnMcMYmezlygWylwOSga7OEv1"
+      );
     }
     allow write: if isAdmin();
 
