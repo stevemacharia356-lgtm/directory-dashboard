@@ -1,7 +1,26 @@
 // js/claims.js
 
+// SAFE HTML SETTER (V3.3): never throws if the target element is missing.
+// Returns false when the element isn't in the DOM (e.g. tab not mounted).
+function setClaimsHtml(elementId, html) {
+  const el = document.getElementById(elementId);
+  if (!el) {
+    console.warn('[claims] #' + elementId + ' not in DOM — skipping render (tab not active).');
+    return false;
+  }
+  el.innerHTML = html;
+  return true;
+}
+
 async function loadClaimsList() {
+  // GUARD (V3.3): if the claims container isn't mounted (page loaded on
+  // another tab), exit quietly instead of throwing twice.
   const content = document.getElementById('content');
+  if (!content) {
+    console.warn('[claims] #content not found — claims list not loaded on this view.');
+    return;
+  }
+
   content.innerHTML = '<h2>Claims Management</h2><div id="claimsList"><p>Loading pending claims...</p></div>';
 
   try {
@@ -11,7 +30,7 @@ async function loadClaimsList() {
     const claims = result.data.claims || [];
 
     if (claims.length === 0) {
-      document.getElementById('claimsList').innerHTML = '<div class="card"><p>No pending claims at the moment.</p></div>';
+      setClaimsHtml('claimsList', '<div class="card"><p>No pending claims at the moment.</p></div>');
       return;
     }
 
@@ -51,11 +70,11 @@ async function loadClaimsList() {
     }
 
     html += '</div>';
-    document.getElementById('claimsList').innerHTML = html;
+    setClaimsHtml('claimsList', html);
 
   } catch (error) {
     console.error("Error loading claims:", error);
-    document.getElementById('claimsList').innerHTML = '<div class="card"><p style="color: red;">Error loading claims: ' + error.message + '</p></div>';
+    setClaimsHtml('claimsList', '<div class="card"><p style="color: red;">Error loading claims: ' + error.message + '</p></div>');
   }
 }
 
