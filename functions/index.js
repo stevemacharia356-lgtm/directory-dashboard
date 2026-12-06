@@ -765,3 +765,58 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
         : `Data saved. No AI-triggering fields changed.`
   };
 });
+// ============================================
+// 17. OWNER: UPLOAD GALLERY PHOTO (server-side — bypasses Storage rules)
+// ============================================
+exports.uploadOwnerGalleryPhoto = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
+
+  const { imageBase64, mimeType, businessName, niche, fileName, listingId, directoryId } = data;
+  if (!imageBase64 || !mimeType) {
+    throw new functions.https.HttpsError('invalid-argument', 'imageBase64 and mimeType are required.');
+  }
+
+  const uid = context.auth.uid;
+
+  // Resolve the canonical slug SERVER-SIDE from the verified listing (never
+  // trust a client-supplied path component) so a deleted listing's photos can
+  // be cleaned by folder without scanning the whole bucket.
+  const dirDoc = await admin.firestore().collection('directories').doc(directoryId).get();
+  if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
+  const listings = dirDoc.data().listings || [];
+  const listing = listings.find(l => l.id === listingId || l.slug === listingId);
+  if (!listing) throw new functions.https.HttpsError('not-found', 'Listing not found.');
+  const slugPart = String(listing.slug || listingId).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'listing';
+
+  // 1. Alt text — same proven recipe as generatePhotoAltText (callAI with image).
+  //    Best-effort: a failure here must never block the upload.
+  let altText = '';
+  try {
+    const prompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}". Describe exactly what is visible. Do NOT invent features. Output ONLY the string.`;
+    const text = await callAI(prompt, false, imageBase64, mimeType);
+    altText = (text || '').trim();
+  } catch (e) {
+    console.warn('Alt text generation failed (non-fatal):', e.message);
+  }
+
+  // 2. Decode the COMPRESSED base64 the client sent.
+  const buffer = Buffer.from(imageBase64, 'base64');
+
+  // 3. Upload via Admin SDK to the bucket every SDK config pins. Admin SDK
+  //    bypasses Storage Security Rules, so this cannot 403 the way client
+  //    uploads do — regardless of which bucket the rules actually landed on.
+  const ext = (String(fileName || '').split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const safeName = String(fileName || 'photo').toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'photo';
+  const objectPath = `owners/${uid}/galleries/${slugPart}/${Date.now()}-${safeName}.${ext}`;
+
+  const bucket = admin.storage().bucket('directory-engine-7a41f.firebasestorage.app');
+  await bucket.file(objectPath).save(buffer, {
+    metadata: { contentType: mimeType },
+    resumable: false
+  });
+
+  // 4. Public download URL — same form processImage already uses for thumbnails.
+  const url = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(objectPath)}?alt=media`;
+
+  return { url, altText };
+});
