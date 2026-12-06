@@ -23,6 +23,7 @@
     <div class="dashboard-nav">
       <button id="navDirectories" class="active" onclick="navigateTo('directories')">Directories</button>
       <button id="navBusiness" onclick="navigateTo('business')">Business Pages</button>
+      <button id="navClaims" onclick="navigateTo('claims')">Claims</button>
       <button id="navBuild" onclick="navigateTo('build')">Build Status</button>
       <button onclick="logout().then(() => window.location.href='index.html')">Logout</button>
     </div>
@@ -44,37 +45,33 @@
   <script src="js/listings.js"></script>
   <script src="js/business.js"></script>
   <script src="js/publish.js"></script>
+  <script src="js/claims.js"></script> <!-- NEW: The Claims tab logic -->
 
   <script>
     // Navigation state management
     let currentView = 'directories';
     let viewHistory = ['directories'];
-    let viewStack = []; // Track views for back navigation
+    let viewStack = [];
 
-    // Check if we're on mobile
     function isMobile() {
       return window.innerWidth <= 768;
     }
 
-    // Update back button visibility
     function updateBackButton() {
       const showBack = viewHistory.length > 1;
       const backBtn = document.getElementById('backButton');
       const backHeader = document.getElementById('backButtonHeader');
       
       if (isMobile()) {
-        // On mobile: show floating back button
         backBtn.style.display = showBack ? 'flex' : 'none';
         backHeader.style.display = 'none';
       } else {
-        // On desktop: show back button in header
         backBtn.style.display = 'none';
         backHeader.style.display = showBack ? 'inline-flex' : 'none';
       }
     }
 
     function navigateTo(view) {
-      // Don't push duplicate views
       if (viewHistory[viewHistory.length - 1] === view) {
         return;
       }
@@ -82,55 +79,48 @@
       currentView = view;
       viewHistory.push(view);
       
-      // Update active nav
       document.getElementById('navDirectories').classList.toggle('active', view === 'directories');
       document.getElementById('navBusiness').classList.toggle('active', view === 'business');
+      document.getElementById('navClaims').classList.toggle('active', view === 'claims');
       document.getElementById('navBuild').classList.toggle('active', view === 'build');
       
-      // Add browser history entry
       history.pushState({ view: view }, '', '#' + view);
       
-      // Load the view
       if (view === 'directories') loadDirectoryList();
       else if (view === 'business') showBusinessList();
+      else if (view === 'claims') loadClaimsList(); // NEW: Load claims
       else if (view === 'build') loadBuildStatus();
       
-      // Update back button
       updateBackButton();
     }
 
     function goBack() {
       if (viewHistory.length <= 1) {
-        return; // Can't go back further
+        return;
       }
       
-      // Pop current view
       viewHistory.pop();
       const previousView = viewHistory[viewHistory.length - 1] || 'directories';
       currentView = previousView;
       
-      // Update nav buttons
       document.getElementById('navDirectories').classList.toggle('active', previousView === 'directories');
       document.getElementById('navBusiness').classList.toggle('active', previousView === 'business');
+      document.getElementById('navClaims').classList.toggle('active', previousView === 'claims');
       document.getElementById('navBuild').classList.toggle('active', previousView === 'build');
       
-      // Load previous view
       if (previousView === 'directories') loadDirectoryList();
       else if (previousView === 'business') showBusinessList();
+      else if (previousView === 'claims') loadClaimsList();
       else if (previousView === 'build') loadBuildStatus();
       
-      // Update back button
       updateBackButton();
       
-      // Update URL
       history.pushState({ view: previousView }, '', '#' + previousView);
     }
 
-    // Handle browser back button
     window.addEventListener('popstate', function(e) {
       if (e.state && e.state.view) {
         const view = e.state.view;
-        // Find if view exists in history
         const index = viewHistory.indexOf(view);
         if (index !== -1) {
           viewHistory = viewHistory.slice(0, index + 1);
@@ -141,17 +131,18 @@
         
         document.getElementById('navDirectories').classList.toggle('active', view === 'directories');
         document.getElementById('navBusiness').classList.toggle('active', view === 'business');
+        document.getElementById('navClaims').classList.toggle('active', view === 'claims');
         document.getElementById('navBuild').classList.toggle('active', view === 'build');
         
         if (view === 'directories') loadDirectoryList();
         else if (view === 'business') showBusinessList();
+        else if (view === 'claims') loadClaimsList();
         else if (view === 'build') loadBuildStatus();
         
         updateBackButton();
       }
     });
 
-    // Handle window resize (mobile/desktop toggle)
     window.addEventListener('resize', function() {
       updateBackButton();
     });
@@ -159,6 +150,7 @@
     function showDirectories() {
       document.getElementById('navDirectories').classList.add('active');
       document.getElementById('navBusiness').classList.remove('active');
+      document.getElementById('navClaims').classList.remove('active');
       document.getElementById('navBuild').classList.remove('active');
       loadDirectoryList();
     }
@@ -166,6 +158,7 @@
     function showBuildStatus() {
       document.getElementById('navDirectories').classList.remove('active');
       document.getElementById('navBusiness').classList.remove('active');
+      document.getElementById('navClaims').classList.remove('active');
       document.getElementById('navBuild').classList.add('active');
       loadBuildStatus();
     }
@@ -173,15 +166,12 @@
     function showBusinessPages() {
       document.getElementById('navDirectories').classList.remove('active');
       document.getElementById('navBusiness').classList.add('active');
+      document.getElementById('navClaims').classList.remove('active');
       document.getElementById('navBuild').classList.remove('active');
       if (typeof showBusinessList === 'function') showBusinessList();
     }
 
-    // Override functions that navigate to sub-views (like edit listing)
-    // These will be called from listings.js and business.js
-    const originalNavigateTo = navigateTo;
-    
-    // Expose navigateTo globally
+    // Expose navigateTo globally without re-declaring it
     window.navigateTo = navigateTo;
     window.goBack = goBack;
     

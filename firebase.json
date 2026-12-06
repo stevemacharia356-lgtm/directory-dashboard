@@ -26,7 +26,8 @@
   "firestore": {
     "rules": "firestore.rules"
   },
-  "storage": {
-    "rules": "storage.rules"
+    "storage": {
+    "rules": "storage.rules",
+    "bucket": "directory-engine-7a41f.firebasestorage.app"
   }
 }
