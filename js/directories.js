@@ -1,6 +1,15 @@
 // Global state
 let activeTab = 'published';
 
+function escapeDirHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Helper function to rebuild the AI Semantic Index
 async function autoRebuildIndex() {
   try {
@@ -44,7 +53,7 @@ function renderDirectoryCards(directories, filter) {
   container.innerHTML = filtered.map(dir => {
     let displayTitle = dir.nicheDisplay + ' in ' + dir.locationDisplay;
     if (dir.categoryTag) displayTitle = dir.categoryTag + ' ' + dir.nicheDisplay + ' in ' + dir.locationDisplay;
-    return '<div class="card"><div style="display:flex; justify-content:space-between; align-items:start;"><span class="status-badge status-' + (dir.status === 'published' ? 'published' : 'draft') + '">' + dir.status + '</span></div><h3 style="margin:0.5rem 0;">' + displayTitle + '</h3><p style="color:#666; font-size:0.9rem;">' + (dir.listings ? dir.listings.length : 0) + ' listings</p><p style="color:#999; font-size:0.8rem;">Last edited: ' + new Date(dir.lastEditedAt).toLocaleDateString('en-KE') + '</p><div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="editDirectory(\'' + dir.id + '\')">Edit</button>' + (dir.status === 'draft' ? '<button class="btn-success" onclick="changeDirectoryStatus(\'' + dir.id + '\', \'published\')">Publish</button>' : '<button class="btn-secondary" onclick="changeDirectoryStatus(\'' + dir.id + '\', \'draft\')">Unpublish</button>') + '<button class="btn-danger" onclick="deleteDirectory(\'' + dir.id + '\', this)">Delete</button></div></div>';
+    return '<div class="card"><div style="display:flex; justify-content:space-between; align-items:start;"><span class="status-badge status-' + (dir.status === 'published' ? 'published' : 'draft') + '">' + dir.status + '</span></div><h3 style="margin:0.5rem 0;">' + escapeDirHtml(displayTitle) + '</h3><p style="color:#666; font-size:0.9rem;">' + (dir.listings ? dir.listings.length : 0) + ' listings</p><p style="color:#999; font-size:0.8rem;">Last edited: ' + new Date(dir.lastEditedAt).toLocaleDateString('en-KE') + '</p><div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="editDirectory(\'' + dir.id + '\')">Edit</button>' + (dir.status === 'draft' ? '<button class="btn-success" onclick="changeDirectoryStatus(\'' + dir.id + '\', \'published\')">Publish</button>' : '<button class="btn-secondary" onclick="changeDirectoryStatus(\'' + dir.id + '\', \'draft\')">Unpublish</button>') + '<button class="btn-danger" onclick="deleteDirectory(\'' + dir.id + '\', this)">Delete</button></div></div>';
   }).join('');
   
   if (typeof updateBackButtonVisibility === 'function') {
@@ -213,8 +222,36 @@ function editDirectory(slug) {
     let displayTitle = data.nicheDisplay + ' in ' + data.locationDisplay;
     if (data.categoryTag) displayTitle = data.categoryTag + ' ' + data.nicheDisplay + ' in ' + data.locationDisplay;
     const content = document.getElementById('content');
+    const safeSlug = escapeDirHtml(slug);
+
+    const listingsHtml = (data.listings || []).map((listing, idx) => {
+      const lid = listing.id || listing.slug;
+      const safeLid = escapeDirHtml(lid);
+      const posDisplay = listing.directoryPosition || (idx + 1);
+      const priceDisplay = (Number(listing.annualPriceKES) >= 0 && listing.annualPriceKES !== undefined && listing.annualPriceKES !== null)
+        ? Number(listing.annualPriceKES)
+        : 5000;
+      const claimBadge = listing.verified
+        ? '<span style="background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600;">Claimed</span>'
+        : '<span style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600;">Unclaimed</span>';
+
+      return `
+        <div class="listing-item" onclick="showListingForm('${safeSlug}', '${safeLid}')" style="flex-wrap:wrap; gap:0.75rem;">
+          <img src="${escapeDirHtml(listing.thumbnail || '')}" alt="${escapeDirHtml(listing.thumbnailAlt || '')}">
+          <div class="listing-item-info" style="flex:1; min-width:180px;">
+            <h3 style="margin:0 0 4px 0;">#${posDisplay} • ${escapeDirHtml(listing.name)} ${claimBadge}</h3>
+            <p style="margin:0; font-size:0.85rem; color:#555;">Annual Plan: <strong>KES ${priceDisplay.toLocaleString('en-KE')}/yr</strong> | ${escapeDirHtml(listing.phoneDisplay || 'No phone')}</p>
+          </div>
+          <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;" onclick="event.stopPropagation()">
+            <button type="button" class="btn-secondary" style="width:auto; padding:0.4rem 0.7rem; font-size:0.82rem;" onclick="quickUpdateListingPosition('${safeSlug}', '${safeLid}')">📍 Pos #${posDisplay}</button>
+            <button type="button" class="btn-secondary" style="width:auto; padding:0.4rem 0.7rem; font-size:0.82rem;" onclick="quickUpdateListingPrice('${safeSlug}', '${safeLid}')">💰 KES ${priceDisplay.toLocaleString('en-KE')}</button>
+            <button type="button" class="btn-danger" style="width:auto;" onclick="deleteListing('${safeSlug}', '${safeLid}')">Delete</button>
+          </div>
+        </div>
+      `;
+    }).join('');
     
-    content.innerHTML = '<div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:0.5rem;"><button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button><h2>Edit: ' + displayTitle + '</h2></div><span class="status-badge status-' + (data.status === 'published' ? 'published' : 'draft') + '">' + data.status + '</span><div class="card" style="margin-top:1rem;"><div class="form-group"><label>Location Description</label><textarea id="editDescription">' + (data.locationDescription || '') + '</textarea><button class="btn-secondary" id="btnGenLocDescEdit" onclick="generateLocationDescEdit()" style="width:auto; margin-top:0.5rem;">✨ Generate Location Description</button></div><div class="form-group"><label>Hero Image</label><input type="file" id="editHeroFile" accept="image/*"><div id="heroPreview">' + (data.heroImage ? '<img src="' + data.heroImage + '" alt="' + (data.heroImageAlt || '') + '" class="image-preview">' : '') + '</div></div><div class="form-group"><label>Hero Alt Text</label><input type="text" id="editHeroAlt" value="' + (data.heroImageAlt || '') + '"><button class="btn-secondary" id="btnGenHeroAlt" onclick="generateHeroAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button></div><button class="btn-primary" id="btnUpdateDir" onclick="updateDirectory(\'' + slug + '\')">Update Directory</button>' + (data.status === 'draft' ? '<button class="btn-success" id="btnPubNow" onclick="changeDirectoryStatus(\'' + slug + '\', \'published\')">Publish Now</button>' : '<button class="btn-secondary" id="btnUnpub" onclick="changeDirectoryStatus(\'' + slug + '\', \'draft\')">Unpublish</button>') + '</div><h3 style="margin-top:1.5rem;">Listings (' + ((data.listings || []).length) + '/10)</h3><button class="btn-primary" onclick="showListingForm(\'' + slug + '\')" style="width:auto;">+ Add Listing</button><div id="listingsList" style="margin-top:1rem;">' + (data.listings || []).map((listing, idx) => '<div class="listing-item" onclick="showListingForm(\'' + slug + '\', \'' + listing.id + '\')"><img src="' + (listing.thumbnail || '') + '" alt="' + (listing.thumbnailAlt || '') + '"><div class="listing-item-info"><h3>' + listing.name + '</h3><p>' + (listing.priceCategory || 'No price') + ' | ' + (listing.phoneDisplay || '') + '</p></div><button class="btn-danger" onclick="event.stopPropagation(); deleteListing(\'' + slug + '\', \'' + listing.id + '\')">Delete</button></div>').join('') + '</div><h3 style="margin-top:1.5rem;">Global FAQs</h3><button class="btn-secondary" id="btnGenGlobalFaqs" onclick="generateGlobalFaqs(\'' + slug + '\')" style="width:auto; margin-bottom:1rem;">✨ Generate Global FAQs</button><div id="globalFaqsContainer">' + (data.globalFaqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + faq.question + '" id="faqQ' + idx + '"></div><div class="form-group"><textarea id="faqA' + idx + '">' + faq.answer + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('') + '</div><button class="btn-secondary" onclick="addGlobalFaqRow()">+ Add FAQ</button><button class="btn-primary" id="btnSaveFaqs" onclick="saveGlobalFaqs(\'' + slug + '\')" style="margin-top:1rem;">Save FAQs</button>';
+    content.innerHTML = '<div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:0.5rem;"><button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button><h2>Edit: ' + escapeDirHtml(displayTitle) + '</h2></div><span class="status-badge status-' + (data.status === 'published' ? 'published' : 'draft') + '">' + data.status + '</span><div class="card" style="margin-top:1rem;"><div class="form-group"><label>Location Description</label><textarea id="editDescription">' + escapeDirHtml(data.locationDescription || '') + '</textarea><button class="btn-secondary" id="btnGenLocDescEdit" onclick="generateLocationDescEdit()" style="width:auto; margin-top:0.5rem;">✨ Generate Location Description</button></div><div class="form-group"><label>Hero Image</label><input type="file" id="editHeroFile" accept="image/*"><div id="heroPreview">' + (data.heroImage ? '<img src="' + escapeDirHtml(data.heroImage) + '" alt="' + escapeDirHtml(data.heroImageAlt || '') + '" class="image-preview">' : '') + '</div></div><div class="form-group"><label>Hero Alt Text</label><input type="text" id="editHeroAlt" value="' + escapeDirHtml(data.heroImageAlt || '') + '"><button class="btn-secondary" id="btnGenHeroAlt" onclick="generateHeroAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button></div><button class="btn-primary" id="btnUpdateDir" onclick="updateDirectory(\'' + safeSlug + '\')">Update Directory</button>' + (data.status === 'draft' ? '<button class="btn-success" id="btnPubNow" onclick="changeDirectoryStatus(\'' + safeSlug + '\', \'published\')">Publish Now</button>' : '<button class="btn-secondary" id="btnUnpub" onclick="changeDirectoryStatus(\'' + safeSlug + '\', \'draft\')">Unpublish</button>') + '</div><h3 style="margin-top:1.5rem;">Listings (' + ((data.listings || []).length) + '/10)</h3><button class="btn-primary" onclick="showListingForm(\'' + safeSlug + '\')" style="width:auto;">+ Add Listing</button><div id="listingsList" style="margin-top:1rem;">' + listingsHtml + '</div><h3 style="margin-top:1.5rem;">Global FAQs</h3><button class="btn-secondary" id="btnGenGlobalFaqs" onclick="generateGlobalFaqs(\'' + safeSlug + '\')" style="width:auto; margin-bottom:1rem;">✨ Generate Global FAQs</button><div id="globalFaqsContainer">' + (data.globalFaqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + escapeDirHtml(faq.question) + '" id="faqQ' + idx + '"></div><div class="form-group"><textarea id="faqA' + idx + '">' + escapeDirHtml(faq.answer) + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('') + '</div><button class="btn-secondary" onclick="addGlobalFaqRow()">+ Add FAQ</button><button class="btn-primary" id="btnSaveFaqs" onclick="saveGlobalFaqs(\'' + safeSlug + '\')" style="margin-top:1rem;">Save FAQs</button>';
 
     if (typeof navigateToView === 'function') {
       navigateToView('directory-detail', null);
@@ -223,6 +260,96 @@ function editDirectory(slug) {
       updateBackButtonVisibility();
     }
   });
+}
+
+async function quickUpdateListingPrice(directorySlug, listingId) {
+  try {
+    const docRef = db.collection('directories').doc(directorySlug);
+    const snap = await docRef.get();
+    if (!snap.exists) return alert('Directory not found.');
+
+    const listings = snap.data().listings || [];
+    const target = listings.find(l => l.id === listingId || l.slug === listingId);
+    if (!target) return alert('Listing not found.');
+
+    const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 5000;
+    const raw = prompt(`Set Annual Subscription Price (KES) for "${target.name}"\n(Used for Owner payments — never shown to public visitors):`, String(currentPrice));
+    if (raw === null) return;
+
+    const newPrice = parseInt(raw.trim(), 10);
+    if (isNaN(newPrice) || newPrice < 0) {
+      alert('Please enter a valid number (0 or higher).');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(docRef);
+      if (!doc.exists) throw new Error('Directory not found');
+      const arr = doc.data().listings || [];
+      const idx = arr.findIndex(l => l.id === listingId || l.slug === listingId);
+      if (idx === -1) throw new Error('Listing not found');
+      arr[idx] = { ...arr[idx], annualPriceKES: newPrice, lastEditedAt: now };
+      transaction.update(docRef, { listings: arr, lastEditedAt: now });
+    });
+
+    editDirectory(directorySlug);
+  } catch (err) {
+    console.error('Quick price update failed:', err);
+    alert('Failed to update price: ' + err.message);
+  }
+}
+
+async function quickUpdateListingPosition(directorySlug, listingId) {
+  try {
+    const docRef = db.collection('directories').doc(directorySlug);
+    const snap = await docRef.get();
+    if (!snap.exists) return alert('Directory not found.');
+
+    const listings = snap.data().listings || [];
+    const currentIdx = listings.findIndex(l => l.id === listingId || l.slug === listingId);
+    if (currentIdx === -1) return alert('Listing not found.');
+
+    const target = listings[currentIdx];
+    const currentPos = target.directoryPosition || (currentIdx + 1);
+    const total = listings.length;
+
+    const raw = prompt(`Set Directory Position for "${target.name}" (1 to ${total}):\nPosition #1 appears first on kedirectory.co.ke and in AI Assistant slots.`, String(currentPos));
+    if (raw === null) return;
+
+    const newPos = parseInt(raw.trim(), 10);
+    if (isNaN(newPos) || newPos < 1) {
+      alert('Please enter a valid position number (1 or higher).');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(docRef);
+      if (!doc.exists) throw new Error('Directory not found');
+      const arr = [...(doc.data().listings || [])];
+      const idx = arr.findIndex(l => l.id === listingId || l.slug === listingId);
+      if (idx === -1) throw new Error('Listing not found');
+
+      const [moved] = arr.splice(idx, 1);
+      const insertIdx = Math.min(arr.length, Math.max(0, newPos - 1));
+      arr.splice(insertIdx, 0, moved);
+
+      const renumbered = arr.map((item, i) => ({
+        ...item,
+        directoryPosition: i + 1,
+        lastEditedAt: (item.id === moved.id || item.slug === moved.slug) ? now : item.lastEditedAt
+      }));
+
+      transaction.update(docRef, { listings: renumbered, lastEditedAt: now });
+    });
+
+    await autoRebuildIndex();
+    editDirectory(directorySlug);
+  } catch (err) {
+    console.error('Quick position update failed:', err);
+    alert('Failed to update position: ' + err.message);
+  }
 }
 
 async function generateGlobalFaqs(slug) {
@@ -253,7 +380,7 @@ async function generateGlobalFaqs(slug) {
     faqs.forEach(faq => {
       const row = document.createElement('div');
       row.className = 'faq-row';
-      row.innerHTML = '<div class="form-group"><input id="faqQ' + currentIdx + '" value="' + faq.question + '"></div><div class="form-group"><textarea id="faqA' + currentIdx + '">' + faq.answer + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button>';
+      row.innerHTML = '<div class="form-group"><input id="faqQ' + currentIdx + '" value="' + escapeDirHtml(faq.question) + '"></div><div class="form-group"><textarea id="faqA' + currentIdx + '">' + escapeDirHtml(faq.answer) + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button>';
       container.appendChild(row);
       currentIdx++;
     });
