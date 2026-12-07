@@ -24,6 +24,7 @@
       <button id="navDirectories" class="active" onclick="navigateTo('directories')">Directories</button>
       <button id="navBusiness" onclick="navigateTo('business')">Business Pages</button>
       <button id="navClaims" onclick="navigateTo('claims')">Claims</button>
+      <button id="navPayments" onclick="navigateTo('payments')">Payments</button>
       <button id="navBuild" onclick="navigateTo('build')">Build Status</button>
       <button onclick="logout().then(() => window.location.href='index.html')">Logout</button>
     </div>
@@ -45,7 +46,8 @@
   <script src="js/listings.js"></script>
   <script src="js/business.js"></script>
   <script src="js/publish.js"></script>
-  <script src="js/claims.js"></script> <!-- NEW: The Claims tab logic -->
+  <script src="js/claims.js"></script>
+  <script src="js/payments.js"></script>
 
   <script>
     // Navigation state management
@@ -71,6 +73,14 @@
       }
     }
 
+    function setActiveNav(view) {
+      document.getElementById('navDirectories').classList.toggle('active', view === 'directories');
+      document.getElementById('navBusiness').classList.toggle('active', view === 'business');
+      document.getElementById('navClaims').classList.toggle('active', view === 'claims');
+      document.getElementById('navPayments').classList.toggle('active', view === 'payments');
+      document.getElementById('navBuild').classList.toggle('active', view === 'build');
+    }
+
     function navigateTo(view) {
       if (viewHistory[viewHistory.length - 1] === view) {
         return;
@@ -79,16 +89,14 @@
       currentView = view;
       viewHistory.push(view);
       
-      document.getElementById('navDirectories').classList.toggle('active', view === 'directories');
-      document.getElementById('navBusiness').classList.toggle('active', view === 'business');
-      document.getElementById('navClaims').classList.toggle('active', view === 'claims');
-      document.getElementById('navBuild').classList.toggle('active', view === 'build');
+      setActiveNav(view);
       
       history.pushState({ view: view }, '', '#' + view);
       
       if (view === 'directories') loadDirectoryList();
       else if (view === 'business') showBusinessList();
-      else if (view === 'claims') loadClaimsList(); // NEW: Load claims
+      else if (view === 'claims') loadClaimsList();
+      else if (view === 'payments') loadPaymentsList();
       else if (view === 'build') loadBuildStatus();
       
       updateBackButton();
@@ -103,14 +111,12 @@
       const previousView = viewHistory[viewHistory.length - 1] || 'directories';
       currentView = previousView;
       
-      document.getElementById('navDirectories').classList.toggle('active', previousView === 'directories');
-      document.getElementById('navBusiness').classList.toggle('active', previousView === 'business');
-      document.getElementById('navClaims').classList.toggle('active', previousView === 'claims');
-      document.getElementById('navBuild').classList.toggle('active', previousView === 'build');
+      setActiveNav(previousView);
       
       if (previousView === 'directories') loadDirectoryList();
       else if (previousView === 'business') showBusinessList();
       else if (previousView === 'claims') loadClaimsList();
+      else if (previousView === 'payments') loadPaymentsList();
       else if (previousView === 'build') loadBuildStatus();
       
       updateBackButton();
@@ -129,14 +135,12 @@
         }
         currentView = view;
         
-        document.getElementById('navDirectories').classList.toggle('active', view === 'directories');
-        document.getElementById('navBusiness').classList.toggle('active', view === 'business');
-        document.getElementById('navClaims').classList.toggle('active', view === 'claims');
-        document.getElementById('navBuild').classList.toggle('active', view === 'build');
+        setActiveNav(view);
         
         if (view === 'directories') loadDirectoryList();
         else if (view === 'business') showBusinessList();
         else if (view === 'claims') loadClaimsList();
+        else if (view === 'payments') loadPaymentsList();
         else if (view === 'build') loadBuildStatus();
         
         updateBackButton();
@@ -148,26 +152,17 @@
     });
 
     function showDirectories() {
-      document.getElementById('navDirectories').classList.add('active');
-      document.getElementById('navBusiness').classList.remove('active');
-      document.getElementById('navClaims').classList.remove('active');
-      document.getElementById('navBuild').classList.remove('active');
+      setActiveNav('directories');
       loadDirectoryList();
     }
 
     function showBuildStatus() {
-      document.getElementById('navDirectories').classList.remove('active');
-      document.getElementById('navBusiness').classList.remove('active');
-      document.getElementById('navClaims').classList.remove('active');
-      document.getElementById('navBuild').classList.add('active');
+      setActiveNav('build');
       loadBuildStatus();
     }
 
     function showBusinessPages() {
-      document.getElementById('navDirectories').classList.remove('active');
-      document.getElementById('navBusiness').classList.add('active');
-      document.getElementById('navClaims').classList.remove('active');
-      document.getElementById('navBuild').classList.remove('active');
+      setActiveNav('business');
       if (typeof showBusinessList === 'function') showBusinessList();
     }
 
