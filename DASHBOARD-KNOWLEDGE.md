@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.5 (CURRENT STATE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.5.1 (CURRENT STATE)
 
 PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -97,6 +97,7 @@ Homepage Mode: Reads the `semantic_index` JSON to match category/location.
 THE DIRECTOR RULE (Monetization Ready): If a user asks for "contacts":
 If 1-3 listings exist, it lists them all.
 If 4+ listings exist, it lists ONLY the FIRST 3 (Premium slots) and adds a clickable link to "View Full Directory".
+GATED PARAMETER (V3.5.1, verified 2026-12-07): Accepts an optional `gated` boolean parameter. When `gated: true` (claimed listing past trial, or admin force-locked), the function strips phone/whatsapp from the prompt AND instructs the AI to refuse all contact information, directing users to the Kedirectory Helpline instead. When `gated: false` or absent, normal contact-info behavior applies. Verified working on the gated New Joy Guesthouse page.
 
 CLOUD FUNCTIONS (15 TOTAL)
 `processImage` — Converts images to WebP (only fires on paths containing `-raw.`; not used by client uploads).
@@ -109,7 +110,7 @@ CLOUD FUNCTIONS (15 TOTAL)
 `generateFAQs` — Generates exactly 3 Q&As.
 `generatePhotoAltText` — AI Vision. Generates ≤15-word alt text. Standalone; still requires `listingId`+`directoryId` and 400s without them.
 `generateNicheLayout` — Generates `directoryCard` and `listingPage` JSON with populated `fields` arrays.
-`askDirectoryAssistant` — Conversational RAG assistant.
+`askDirectoryAssistant` — Conversational RAG assistant. Accepts `gated` parameter. When gated, strips contact info and refuses to provide phone/whatsapp.
 `adminGetClaims` — Securely fetches pending claims.
 `adminApproveClaim` — Securely approves claims + starts trial.
 `setAdminClaim` — One-time failsafe to set custom claim (UID+Email guard).
@@ -123,7 +124,6 @@ REMOVED (deleted from code and dormant in Firebase):
 Admin photo-gallery UI + handlers in `js/listings.js` — removed 2026-12-06.
 
 FOLDER STRUCTURE
-
 directory-dashboard/
 ├── index.html — Login page
 ├── dashboard.html — Main dashboard with 4 tabs
@@ -145,7 +145,6 @@ directory-dashboard/
 ├── firestore.rules — Security rules (claim-based isAdmin)
 ├── storage.rules — Storage rules (claim-based isAdmin + public read)
 └── DASHBOARD-KNOWLEDGE.md — This file
-
 
 WORKFLOW
 Login at admin-dashboard-dc821.web.app
@@ -175,4 +174,3 @@ From the user's browser, a request to `api.deepseek.com/chat/completions` return
 CONTACT
 WhatsApp: 0741 986 556
 Email: stevehungi356@gmail.com
-
