@@ -10,7 +10,7 @@ admin.initializeApp();
 // ============================================
 // SECURITY & AUTH HELPERS
 // ============================================
-const ADMIN_UID = "heFanMcMYmez1ygwy1wDsga7OEv1";
+const ADMIN_UID = "HeFAnMcMYmezlygWylwOSga7OEv1";
 const ADMIN_EMAIL = "stevemacharia356@gmail.com";
 
 function isAdmin(context) {
@@ -40,6 +40,144 @@ async function verifyListingOwnership(context, listingId, directoryId) {
   }
   
   return true;
+}
+
+// ============================================
+// PHASE A HELPERS (LOCKING, DRAFT & PIPELINE)
+// ============================================
+function isListingLocked(listing, now = new Date()) {
+  if (!listing || listing.verified !== true) return false;
+  const nowMs = now.getTime();
+  const rawLock = listing.actionsLocked;
+
+  if (rawLock === true) return true;
+
+  if (rawLock === false) {
+    if (listing.actionsUnlockedUntil) {
+      const unlockMs = new Date(listing.actionsUnlockedUntil).getTime();
+      if (Number.isFinite(unlockMs) && nowMs > unlockMs) return true;
+    }
+    return false;
+  }
+
+  // rawLock is null or undefined -> trial date decides
+  if (listing.trialEndsAt) {
+    const trialEndMs = new Date(listing.trialEndsAt).getTime();
+    if (Number.isFinite(trialEndMs) && nowMs > trialEndMs) return true;
+  }
+
+  return false;
+}
+
+function extractDraftPayload(newData) {
+  const allowedKeys = [
+    'name', 'phone', 'phoneDisplay', 'whatsapp', 'email', 'website',
+    'summary', 'directions', 'hours', 'coordinates', 'socialLinks', 'nicheSpecific'
+  ];
+  const draftFields = {};
+  allowedKeys.forEach(key => {
+    if (Object.prototype.hasOwnProperty.call(newData, key) && newData[key] !== undefined) {
+      draftFields[key] = newData[key];
+    }
+  });
+  if (draftFields.phone !== undefined && draftFields.phoneDisplay === undefined) {
+    draftFields.phoneDisplay = draftFields.phone;
+  }
+  return draftFields;
+}
+
+async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Date()) {
+  let aiUpdateCount = oldListing.aiUpdateCount || 0;
+  let aiUpdateResetAt = oldListing.aiUpdateResetAt ? new Date(oldListing.aiUpdateResetAt) : null;
+
+  if (!aiUpdateResetAt || now > aiUpdateResetAt) {
+    aiUpdateCount = 0;
+    aiUpdateResetAt = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  }
+
+  const quotaExceeded = aiUpdateCount >= 5;
+
+  // Keep phoneDisplay in sync when owner edits phone without passing phoneDisplay
+  const normalizedData = { ...newData };
+  if (normalizedData.phone !== undefined && normalizedData.phoneDisplay === undefined) {
+    normalizedData.phoneDisplay = normalizedData.phone;
+  }
+
+  // Merge new data
+  const mergedListing = { ...oldListing, ...normalizedData, lastEditedAt: now.toISOString() };
+
+  // Determine what changed
+  const aiTriggerFields = ['name', 'summary', 'phone', 'phoneDisplay', 'whatsapp', 'directions', 'hours', 'nicheSpecific'];
+  const changedFields = [];
+  aiTriggerFields.forEach(field => {
+    const oldVal = JSON.stringify(oldListing[field] || null);
+    const newVal = JSON.stringify(mergedListing[field] || null);
+    if (oldVal !== newVal) changedFields.push(field);
+  });
+
+  const willRunAI = changedFields.length > 0 && !quotaExceeded;
+  const functionsRun = [];
+
+  if (willRunAI) {
+    try {
+      // Step 1: Business Summary
+      if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp'].includes(f))) {
+        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+        
+        const summaryText = await callAI(summaryPrompt);
+        mergedListing.summary = summaryText.trim();
+        functionsRun.push('generateBusinessSummary');
+      }
+
+      // Step 2: FAQs
+      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+      
+      try {
+        const faqText = await callAI(faqPrompt, true);
+        const faqMatch = faqText.match(/\[[\s\S]*\]/);
+        if (faqMatch) {
+          mergedListing.faqs = JSON.parse(faqMatch[0]);
+          functionsRun.push('generateFAQs');
+        }
+      } catch (e) { console.warn('FAQ regeneration failed:', e.message); }
+
+      // Step 3: Blog
+      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nOutput ONLY the three sections.`;
+      
+      try {
+        const blogText = await callAI(blogPrompt);
+        const titleMatch = blogText.match(/\[BLOG TITLE\]\s*([\s\S]*?)(?=\[BLOG EXCERPT\])/i);
+        const excerptMatch = blogText.match(/\[BLOG EXCERPT\]\s*([\s\S]*?)(?=\[BLOG BODY\])/i);
+        const bodyMatch = blogText.match(/\[BLOG BODY\]\s*([\s\S]*?)$/i);
+        if (titleMatch && excerptMatch && bodyMatch) {
+          mergedListing.blog = {
+            title: titleMatch[1].trim(),
+            excerpt: excerptMatch[1].trim(),
+            body: bodyMatch[1].trim(),
+            lastModified: now.toISOString()
+          };
+          functionsRun.push('generateBlog');
+        }
+      } catch (e) { console.warn('Blog regeneration failed:', e.message); }
+
+      // Increment AI counter
+      mergedListing.aiUpdateCount = aiUpdateCount + 1;
+      mergedListing.aiUpdateResetAt = aiUpdateResetAt.toISOString();
+      mergedListing.lastAiUpdateAt = now.toISOString();
+
+    } catch (aiError) {
+      console.error('AI pipeline error:', aiError);
+    }
+  }
+
+  return {
+    updatedListing: mergedListing,
+    aiRan: willRunAI,
+    quotaExceeded: quotaExceeded,
+    changedFields: changedFields,
+    functionsRun: functionsRun,
+    aiUpdateCount: mergedListing.aiUpdateCount || aiUpdateCount
+  };
 }
 
 // ============================================
@@ -397,7 +535,7 @@ exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.o
 // 11. ASK DIRECTORY ASSISTANT
 // ============================================
 exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  const { question, mode, listingData, directoryData, relatedDirectories, chatHistory } = data;
+  const { question, mode, listingData, directoryData, relatedDirectories, chatHistory, gated } = data;
   if (!question || !mode) throw new functions.https.HttpsError('invalid-argument', 'Question and mode are required.');
 
   let historyText = '';
@@ -412,9 +550,11 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
     const name = listingData.name || 'this business';
     const niche = listingData.niche || 'business';
     const location = listingData.location || 'Kenya';
-    const phone = listingData.phoneDisplay || listingData.phone || 'their listed phone number';
-    const cleanPhone = (listingData.phone || '').replace(/[^0-9+]/g, '');
-    const whatsapp = (listingData.whatsapp || listingData.phone || '').replace(/[^0-9]/g, '');
+    const isGated = gated === true;
+    
+    const phone = isGated ? '' : (listingData.phoneDisplay || listingData.phone || '');
+    const cleanPhone = isGated ? '' : (listingData.phone || '').replace(/[^0-9+]/g, '');
+    const whatsapp = isGated ? '' : (listingData.whatsapp || listingData.phone || '').replace(/[^0-9]/g, '');
     
     const cleanNicheSpecific = {};
     if (listingData.nicheSpecific) {
@@ -428,6 +568,23 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
     let blogContent = listingData.blog ? (listingData.blog.title + '\n' + listingData.blog.body) : '';
     let faqContent = listingData.faqs && listingData.faqs.length > 0 ? listingData.faqs.map(f => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '';
 
+    // Strip phone numbers from blog/faqs text when gated
+    if (isGated) {
+      const phoneRegex = /(\+?254|0)?[17]\d{8}/g;
+      blogContent = blogContent.replace(phoneRegex, '[contact hidden]');
+      faqContent = faqContent.replace(phoneRegex, '[contact hidden]');
+    }
+
+    const contactRule = isGated
+      ? `2. **CRITICAL: This business's subscription has lapsed. DO NOT provide any phone number, WhatsApp link, email, or contact information under ANY circumstance. If the user asks for contact, say exactly: "This business's subscription has lapsed. For contact details, please use the Kedirectory Helpline at the bottom of the page."**`
+      : `2. HIGHLY IMPORTANT: If the user asks for a phone number, contact, or WhatsApp, you MUST format it as a clickable HTML button:
+   - Phone: <a href="tel:${cleanPhone}">${phone}</a>
+   - WhatsApp: <a href="https://wa.me/${whatsapp}">Chat on WhatsApp</a>`;
+
+    const fallbackRule = isGated
+      ? `4. If the answer is completely missing from the context, say exactly: "I don't have that specific information right now. For contact details, please use the Kedirectory Helpline at the bottom of the page."`
+      : `4. If the answer is completely missing from the context, you MUST say EXACTLY: "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at <a href="tel:${cleanPhone}">${phone}</a>."`;
+
     prompt = `You are a highly intelligent AI concierge for "${name}", a ${niche} located in ${location}, Kenya.
 ${historyText}
 CONTEXT (SOURCE OF TRUTH):
@@ -440,11 +597,9 @@ VISITOR QUESTION: "${question}"
 
 INTELLIGENT REASONING & FORMATTING RULES:
 1. ANALYZE the context and the previous conversation to answer accurately.
-2. HIGHLY IMPORTANT: If the user asks for a phone number, contact, or WhatsApp, you MUST format it as a clickable HTML button:
-   - Phone: <a href="tel:${cleanPhone}">${phone}</a>
-   - WhatsApp: <a href="https://wa.me/${whatsapp}">Chat on WhatsApp</a>
+${contactRule}
 3. If the user asks where to find it, use a clickable link to the business page if applicable, or just describe the location.
-4. If the answer is completely missing from the context, you MUST say EXACTLY: "I don't have that specific information right now. For the most accurate details, please contact ${name} directly at <a href="tel:${cleanPhone}">${phone}</a>."
+${fallbackRule}
 5. Keep the answer conversational and concise (2-3 sentences maximum).
 6. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
   }
@@ -568,7 +723,9 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
           verified: true,
           trialStartedAt: now.toISOString(),
           trialEndsAt: trialEnd.toISOString(),
-          actionsLocked: false,
+          // null defers to trialEndsAt in [slug].astro and isListingLocked(),
+          // so the listing opens for 14 days and auto-locks on Day 15.
+          actionsLocked: null,
           aiUpdateCount: 0,
           aiUpdateResetAt: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString()
         };
@@ -667,101 +824,384 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
   if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
 
   const oldListing = listings[listingIndex];
-
-  // Check AI quota
   const now = new Date();
-  let aiUpdateCount = oldListing.aiUpdateCount || 0;
-  let aiUpdateResetAt = oldListing.aiUpdateResetAt ? new Date(oldListing.aiUpdateResetAt) : null;
 
-  if (!aiUpdateResetAt || now > aiUpdateResetAt) {
-    aiUpdateCount = 0;
-    aiUpdateResetAt = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-  }
+  // PHASE A: If locked, save changes to listing.draft without touching live fields or spending AI quota
+  if (isListingLocked(oldListing, now)) {
+    const existingDraft = oldListing.draft || {};
+    const draftFields = extractDraftPayload(newData);
+    const editCount = (existingDraft.editCount || 0) + 1;
 
-  const quotaExceeded = aiUpdateCount >= 5;
-
-  // Merge new data
-  const mergedListing = { ...oldListing, ...newData, lastEditedAt: now.toISOString() };
-
-  // Determine what changed
-  const aiTriggerFields = ['name', 'summary', 'phone', 'phoneDisplay', 'whatsapp', 'directions', 'hours', 'nicheSpecific'];
-  const changedFields = [];
-  aiTriggerFields.forEach(field => {
-    const oldVal = JSON.stringify(oldListing[field] || null);
-    const newVal = JSON.stringify(mergedListing[field] || null);
-    if (oldVal !== newVal) changedFields.push(field);
-  });
-
-  const willRunAI = changedFields.length > 0 && !quotaExceeded;
-  const functionsRun = [];
-
-  if (willRunAI) {
-    try {
-      // Step 1: Business Summary
-      if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp'].includes(f))) {
-        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
-        
-        const summaryText = await callAI(summaryPrompt);
-        mergedListing.summary = summaryText.trim();
-        functionsRun.push('generateBusinessSummary');
+    listings[listingIndex] = {
+      ...oldListing,
+      draft: {
+        ...existingDraft,
+        ...draftFields,
+        editedAt: now.toISOString(),
+        editCount: editCount
       }
+    };
 
-      // Step 2: FAQs
-      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
-      
-      try {
-        const faqText = await callAI(faqPrompt, true);
-        const faqMatch = faqText.match(/\[[\s\S]*\]/);
-        if (faqMatch) {
-          mergedListing.faqs = JSON.parse(faqMatch[0]);
-          functionsRun.push('generateFAQs');
-        }
-      } catch (e) { console.warn('FAQ regeneration failed:', e.message); }
+    await dirRef.update({ listings: listings });
 
-      // Step 3: Blog
-      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nOutput ONLY the three sections.`;
-      
-      try {
-        const blogText = await callAI(blogPrompt);
-        const titleMatch = blogText.match(/\[BLOG TITLE\]\s*([\s\S]*?)(?=\[BLOG EXCERPT\])/i);
-        const excerptMatch = blogText.match(/\[BLOG EXCERPT\]\s*([\s\S]*?)(?=\[BLOG BODY\])/i);
-        const bodyMatch = blogText.match(/\[BLOG BODY\]\s*([\s\S]*?)$/i);
-        if (titleMatch && excerptMatch && bodyMatch) {
-          mergedListing.blog = {
-            title: titleMatch[1].trim(),
-            excerpt: excerptMatch[1].trim(),
-            body: bodyMatch[1].trim(),
-            lastModified: now.toISOString()
-          };
-          functionsRun.push('generateBlog');
-        }
-      } catch (e) { console.warn('Blog regeneration failed:', e.message); }
-
-      // Increment AI counter
-      mergedListing.aiUpdateCount = aiUpdateCount + 1;
-      mergedListing.aiUpdateResetAt = aiUpdateResetAt.toISOString();
-      mergedListing.lastAiUpdateAt = now.toISOString();
-
-    } catch (aiError) {
-      console.error('AI pipeline error:', aiError);
-    }
+    return {
+      success: true,
+      savedAsDraft: true,
+      editCount: editCount,
+      aiRan: false,
+      quotaExceeded: false,
+      changedFields: [],
+      functionsRun: [],
+      aiUpdateCount: oldListing.aiUpdateCount || 0,
+      message: 'Your listing is currently locked. Changes were saved as a draft and will go live once payment is approved.'
+    };
   }
 
-  // Save the merged listing
-  listings[listingIndex] = mergedListing;
+  // Unlocked: run full live update + AI pipeline
+  const result = await applyOwnerUpdateAndAI(oldListing, newData, dirData, now);
+  listings[listingIndex] = result.updatedListing;
   await dirRef.update({ listings: listings });
 
   return {
     success: true,
-    aiRan: willRunAI,
-    quotaExceeded: quotaExceeded,
-    changedFields: changedFields,
-    functionsRun: functionsRun,
-    aiUpdateCount: mergedListing.aiUpdateCount || aiUpdateCount,
-    message: quotaExceeded 
+    savedAsDraft: false,
+    aiRan: result.aiRan,
+    quotaExceeded: result.quotaExceeded,
+    changedFields: result.changedFields,
+    functionsRun: result.functionsRun,
+    aiUpdateCount: result.aiUpdateCount,
+    message: result.quotaExceeded
       ? `Data saved. Monthly AI limit (5/5) reached. AI content will not update until next month.`
-      : willRunAI 
-        ? `Data saved. AI content updated: ${functionsRun.join(', ')}`
+      : result.aiRan
+        ? `Data saved. AI content updated: ${result.functionsRun.join(', ')}`
         : `Data saved. No AI-triggering fields changed.`
+  };
+});
+
+// ============================================
+// 17. OWNER: SUBMIT PAYMENT REQUEST (Phase A)
+// ============================================
+exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
+  const { directoryId, listingId, mpesaReference } = data || {};
+  await verifyListingOwnership(context, listingId, directoryId);
+
+  const dirDoc = await admin.firestore().collection('directories').doc(directoryId).get();
+  if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
+
+  const dirData = dirDoc.data();
+  const listing = (dirData.listings || []).find(l => l.id === listingId || l.slug === listingId);
+  if (!listing) throw new functions.https.HttpsError('not-found', 'Listing not found.');
+
+  const resolvedListingId = listing.id || listingId;
+  const cleanRef = (mpesaReference || '').toString().trim();
+  const amountKES = Number(listing.annualPriceKES) > 0 ? Number(listing.annualPriceKES) : 5000;
+  const nowIso = new Date().toISOString();
+
+  // Check for an existing pending request for this listing (single-field query avoids composite index)
+  const existingSnap = await admin.firestore()
+    .collection('paymentRequests')
+    .where('directoryId', '==', directoryId)
+    .get();
+
+  let existingPendingDoc = null;
+  existingSnap.forEach(doc => {
+    const req = doc.data();
+    if (
+      req.status === 'pending' &&
+      req.ownerUid === context.auth.uid &&
+      (req.listingId === resolvedListingId || req.listingId === listingId || req.listingSlug === listing.slug)
+    ) {
+      existingPendingDoc = doc;
+    }
+  });
+
+  if (existingPendingDoc) {
+    const updates = {
+      hasDraft: !!listing.draft,
+      draftEditCount: listing.draft ? (listing.draft.editCount || 1) : 0,
+      amountKES: amountKES
+    };
+    if (cleanRef) updates.mpesaReference = cleanRef;
+    await existingPendingDoc.ref.update(updates);
+
+    return {
+      success: true,
+      alreadyPending: true,
+      requestId: existingPendingDoc.id,
+      amountKES: amountKES,
+      message: 'You already have a pending payment notification for this listing. We have updated it and will review it shortly.'
+    };
+  }
+
+  const reqDoc = {
+    listingId: resolvedListingId,
+    listingSlug: listing.slug || '',
+    listingName: listing.name || 'Unnamed Listing',
+    directoryId: directoryId,
+    directoryName: `${dirData.nicheDisplay || ''} in ${dirData.locationDisplay || ''}`.trim() || directoryId,
+    ownerUid: context.auth.uid,
+    ownerEmail: (context.auth.token && context.auth.token.email) ? context.auth.token.email : '',
+    amountKES: amountKES,
+    mpesaReference: cleanRef,
+    hasDraft: !!listing.draft,
+    draftEditCount: listing.draft ? (listing.draft.editCount || 1) : 0,
+    status: 'pending',
+    createdAt: nowIso,
+    approvedAt: null,
+    approvedBy: null,
+    rejectedAt: null,
+    rejectedBy: null,
+    rejectionReason: null
+  };
+
+  const createdRef = await admin.firestore().collection('paymentRequests').add(reqDoc);
+
+  return {
+    success: true,
+    alreadyPending: false,
+    requestId: createdRef.id,
+    amountKES: amountKES,
+    message: 'Payment notification submitted! Our team will verify and unlock your listing shortly.'
+  };
+});
+
+// ============================================
+// 18. ADMIN: GET PAYMENT REQUESTS (Phase A)
+// ============================================
+exports.adminGetPaymentRequests = functions.https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+
+  try {
+    const snapshot = await admin.firestore()
+      .collection('paymentRequests')
+      .orderBy('createdAt', 'desc')
+      .limit(100)
+      .get();
+
+    const requests = [];
+    snapshot.forEach(doc => {
+      requests.push({ id: doc.id, ...doc.data() });
+    });
+
+    return { success: true, requests };
+  } catch (error) {
+    throw new functions.https.HttpsError('internal', error.message);
+  }
+});
+
+// ============================================
+// 19. ADMIN: APPROVE PAYMENT (Phase A)
+// ============================================
+exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+
+  const { requestId } = data || {};
+  if (!requestId) throw new functions.https.HttpsError('invalid-argument', 'requestId is required.');
+
+  const reqRef = admin.firestore().collection('paymentRequests').doc(requestId);
+  const reqDoc = await reqRef.get();
+  if (!reqDoc.exists) throw new functions.https.HttpsError('not-found', 'Payment request not found.');
+
+  const reqData = reqDoc.data();
+  if (reqData.status !== 'pending') {
+    throw new functions.https.HttpsError('failed-precondition', `Payment request is already ${reqData.status}.`);
+  }
+
+  const dirRef = admin.firestore().collection('directories').doc(reqData.directoryId);
+  const dirDoc = await dirRef.get();
+  if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
+
+  const dirData = dirDoc.data();
+  const listings = dirData.listings || [];
+  const listingIndex = listings.findIndex(
+    l => l.id === reqData.listingId || l.slug === reqData.listingId || (reqData.listingSlug && l.slug === reqData.listingSlug)
+  );
+  if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
+
+  const oldListing = listings[listingIndex];
+  const now = new Date();
+  const oneYearLater = new Date(now);
+  oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
+
+  let updatedListing = { ...oldListing };
+  let draftApplied = false;
+  let aiRan = false;
+  let functionsRun = [];
+  let quotaExceeded = false;
+
+  // Apply draft through the full live update + AI pipeline if present
+  if (oldListing.draft && typeof oldListing.draft === 'object') {
+    const { editedAt, editCount, ...draftFields } = oldListing.draft;
+    const pipelineResult = await applyOwnerUpdateAndAI(oldListing, draftFields, dirData, now);
+    updatedListing = pipelineResult.updatedListing;
+    delete updatedListing.draft;
+    draftApplied = true;
+    aiRan = pipelineResult.aiRan;
+    functionsRun = pipelineResult.functionsRun;
+    quotaExceeded = pipelineResult.quotaExceeded;
+  }
+
+  const approver = (context.auth.token && context.auth.token.email) ? context.auth.token.email : context.auth.uid;
+  const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : 5000);
+  const existingHistory = Array.isArray(updatedListing.paymentHistory) ? updatedListing.paymentHistory : [];
+
+  updatedListing.actionsLocked = false;
+  updatedListing.actionsUnlockedUntil = oneYearLater.toISOString();
+  updatedListing.lastPaymentApprovedAt = now.toISOString();
+  updatedListing.lastEditedAt = now.toISOString();
+  updatedListing.paymentHistory = [
+    ...existingHistory,
+    {
+      requestId: requestId,
+      amount: amountPaid,
+      method: 'M-Pesa',
+      mpesaReference: reqData.mpesaReference || '',
+      approvedAt: now.toISOString(),
+      approvedBy: approver,
+      period: `${now.toISOString().slice(0, 10)} to ${oneYearLater.toISOString().slice(0, 10)}`
+    }
+  ];
+
+  listings[listingIndex] = updatedListing;
+  await dirRef.update({ listings: listings, lastEditedAt: now.toISOString() });
+
+  await reqRef.update({
+    status: 'approved',
+    approvedAt: now.toISOString(),
+    approvedBy: approver
+  });
+
+  return {
+    success: true,
+    draftApplied: draftApplied,
+    aiRan: aiRan,
+    quotaExceeded: quotaExceeded,
+    functionsRun: functionsRun,
+    actionsUnlockedUntil: updatedListing.actionsUnlockedUntil
+  };
+});
+
+// ============================================
+// 20. ADMIN: REJECT PAYMENT (Phase A)
+// ============================================
+exports.rejectPayment = functions.https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+
+  const { requestId, rejectionReason } = data || {};
+  if (!requestId) throw new functions.https.HttpsError('invalid-argument', 'requestId is required.');
+
+  const reqRef = admin.firestore().collection('paymentRequests').doc(requestId);
+  const reqDoc = await reqRef.get();
+  if (!reqDoc.exists) throw new functions.https.HttpsError('not-found', 'Payment request not found.');
+
+  const reqData = reqDoc.data();
+  if (reqData.status !== 'pending') {
+    throw new functions.https.HttpsError('failed-precondition', `Payment request is already ${reqData.status}.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const rejector = (context.auth.token && context.auth.token.email) ? context.auth.token.email : context.auth.uid;
+
+  await reqRef.update({
+    status: 'rejected',
+    rejectedAt: nowIso,
+    rejectedBy: rejector,
+    rejectionReason: (rejectionReason || '').toString().trim()
+  });
+
+  // Note: listing.draft is intentionally preserved so the owner does not lose work.
+  return { success: true };
+});
+
+// ============================================
+// 21. ADMIN: MANUAL LOCK / UNLOCK OVERRIDE (Phase A)
+// ============================================
+exports.adminSetListingStanding = functions.https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+
+  const { directoryId, listingId, locked } = data || {};
+  if (!directoryId || !listingId || typeof locked !== 'boolean') {
+    throw new functions.https.HttpsError('invalid-argument', 'directoryId, listingId, and boolean locked are required.');
+  }
+
+  const dirRef = admin.firestore().collection('directories').doc(directoryId);
+  const dirDoc = await dirRef.get();
+  if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
+
+  const listings = dirDoc.data().listings || [];
+  const listingIndex = listings.findIndex(l => l.id === listingId || l.slug === listingId);
+  if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
+
+  const now = new Date();
+  const updatedListing = {
+    ...listings[listingIndex],
+    actionsLocked: locked,
+    lastEditedAt: now.toISOString()
+  };
+
+  // If manually unlocking and an old unlock expiry date is already in the past, clear it
+  if (locked === false && updatedListing.actionsUnlockedUntil) {
+    const unlockMs = new Date(updatedListing.actionsUnlockedUntil).getTime();
+    if (!Number.isFinite(unlockMs) || now.getTime() > unlockMs) {
+      delete updatedListing.actionsUnlockedUntil;
+    }
+  }
+
+  listings[listingIndex] = updatedListing;
+  await dirRef.update({ listings: listings, lastEditedAt: now.toISOString() });
+
+  return { success: true, actionsLocked: locked };
+});
+
+// ============================================
+// 22. ADMIN: APPROVE OR REJECT DRAFT DIRECTLY (Phase A)
+// ============================================
+exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
+  if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+
+  const { directoryId, listingId, action } = data || {};
+  if (!directoryId || !listingId || (action !== 'approve' && action !== 'reject')) {
+    throw new functions.https.HttpsError('invalid-argument', 'directoryId, listingId, and action (approve|reject) are required.');
+  }
+
+  const dirRef = admin.firestore().collection('directories').doc(directoryId);
+  const dirDoc = await dirRef.get();
+  if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
+
+  const dirData = dirDoc.data();
+  const listings = dirData.listings || [];
+  const listingIndex = listings.findIndex(l => l.id === listingId || l.slug === listingId);
+  if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
+
+  const oldListing = listings[listingIndex];
+  if (!oldListing.draft || typeof oldListing.draft !== 'object') {
+    throw new functions.https.HttpsError('failed-precondition', 'This listing has no pending draft.');
+  }
+
+  const now = new Date();
+
+  if (action === 'reject') {
+    const updatedListing = { ...oldListing, lastEditedAt: now.toISOString() };
+    delete updatedListing.draft;
+    listings[listingIndex] = updatedListing;
+    await dirRef.update({ listings: listings, lastEditedAt: now.toISOString() });
+    return { success: true, action: 'rejected' };
+  }
+
+  // Approve: send draft through full live update + AI pipeline
+  const { editedAt, editCount, ...draftFields } = oldListing.draft;
+  const pipelineResult = await applyOwnerUpdateAndAI(oldListing, draftFields, dirData, now);
+  const updatedListing = pipelineResult.updatedListing;
+  delete updatedListing.draft;
+
+  listings[listingIndex] = updatedListing;
+  await dirRef.update({ listings: listings, lastEditedAt: now.toISOString() });
+
+  return {
+    success: true,
+    action: 'approved',
+    aiRan: pipelineResult.aiRan,
+    quotaExceeded: pipelineResult.quotaExceeded,
+    functionsRun: pipelineResult.functionsRun
   };
 });
