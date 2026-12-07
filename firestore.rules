@@ -52,5 +52,20 @@ service cloud.firestore {
       // Only Admin can update/delete directly (Cloud Function will do this anyway)
       allow update, delete: if isAdmin();
     }
+
+    // PAYMENT REQUESTS RULES (Phase A)
+    match /paymentRequests/{requestId} {
+      // Created via submitPaymentRequest Cloud Function (Admin SDK)
+      allow create: if false;
+
+      // Owners can read their own requests; Admin can read all
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      // Only Admin can update/delete directly (Cloud Functions also handle approve/reject)
+      allow update, delete: if isAdmin();
+    }
   }
 }
