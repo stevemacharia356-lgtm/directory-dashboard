@@ -575,15 +575,27 @@ async function saveListing(directorySlug, listingId) {
       const doc = await transaction.get(docRef);
       if (!doc.exists) throw new Error('Directory not found');
       const data = doc.data();
-      const listings = data.listings || [];
+      let listings = [...(data.listings || [])];
       if (listingId) {
         const index = listings.findIndex(l => l.id === listingId || l.slug === listingId);
         if (index !== -1) {
           if (!listingData.thumbnail) listingData.thumbnail = listings[index].thumbnail;
           listings[index] = listingData;
+          if (directoryPosition && directoryPosition > 0) {
+            const [moved] = listings.splice(index, 1);
+            const insertIdx = Math.min(listings.length, Math.max(0, directoryPosition - 1));
+            listings.splice(insertIdx, 0, moved);
+            listings = listings.map((item, i) => ({ ...item, directoryPosition: i + 1 }));
+          }
         }
       } else {
-        listings.push(listingData);
+        if (directoryPosition && directoryPosition > 0) {
+          const insertIdx = Math.min(listings.length, Math.max(0, directoryPosition - 1));
+          listings.splice(insertIdx, 0, listingData);
+          listings = listings.map((item, i) => ({ ...item, directoryPosition: i + 1 }));
+        } else {
+          listings.push(listingData);
+        }
       }
       transaction.update(docRef, { listings: listings, lastEditedAt: now });
     });
@@ -619,7 +631,7 @@ function deleteListing(directorySlug, listingId) {
   }).then(async () => {
     // 🧠 REBUILD SEMANTIC INDEX AFTER DELETING LISTING
     try {
-      const indexFn = functions.https.callable('rebuildSemanticIndex');
+      const indexFn = functions.httpsCallable('rebuildSemanticIndex');
       await indexFn();
       console.log('✅ Semantic index updated after listing delete');
     } catch (e) {
