@@ -176,11 +176,13 @@ async function renderClaimedListings() {
       const dirName = (dirData.nicheDisplay || '') + ' in ' + (dirData.locationDisplay || '');
       const listings = dirData.listings || [];
 
-      listings.forEach(listing => {
+      listings.forEach((listing, idx) => {
         if (listing && (listing.verified === true || listing.ownerUid)) {
           claimed.push({
             directoryId: doc.id,
             directoryName: dirName,
+            arrayPos: idx + 1,
+            totalInDir: listings.length,
             listing: listing,
             standing: getClaimedStandingInfo(listing)
           });
@@ -239,7 +241,10 @@ function drawClaimedListingsFilter() {
     const lid = l.id || l.slug;
     const safeDirId = escapeClaimsHtml(item.directoryId);
     const safeLid = escapeClaimsHtml(lid);
-    const priceKES = Number(l.annualPriceKES) > 0 ? Number(l.annualPriceKES) : 5000;
+    const priceKES = (Number(l.annualPriceKES) >= 0 && l.annualPriceKES !== undefined && l.annualPriceKES !== null)
+      ? Number(l.annualPriceKES)
+      : 5000;
+    const posDisplay = l.directoryPosition || item.arrayPos;
     const hasDraft = !!(l.draft && typeof l.draft === 'object');
     const draftCountNum = hasDraft ? Number(l.draft.editCount || 1) : 0;
 
@@ -253,7 +258,7 @@ function drawClaimedListingsFilter() {
         <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem;">
           <div style="flex:1; min-width:240px;">
             <h3 style="margin:0 0 0.25rem 0;">${escapeClaimsHtml(l.name || 'Unnamed Listing')}</h3>
-            <p style="color:#666; margin:4px 0;">${escapeClaimsHtml(item.directoryName)} • Position #${l.directoryPosition || 'N/A'} • KES ${priceKES.toLocaleString('en-KE')}/yr</p>
+            <p style="color:#666; margin:4px 0;">${escapeClaimsHtml(item.directoryName)} • Position #${posDisplay} • KES ${priceKES.toLocaleString('en-KE')}/yr</p>
             <p style="margin:6px 0;">
               <span style="display:inline-block; background:${st.bg}; color:${st.color}; padding:0.2rem 0.65rem; border-radius:12px; font-size:0.82rem; font-weight:600;">${escapeClaimsHtml(st.label)}</span>
               ${hasDraft ? `<span style="display:inline-block; background:#dbeafe; color:#1e40af; padding:0.2rem 0.65rem; border-radius:12px; font-size:0.82rem; font-weight:600; margin-left:0.35rem;">📝 ${draftCountNum} pending draft edit${draftCountNum === 1 ? '' : 's'}</span>` : ''}
@@ -261,6 +266,8 @@ function drawClaimedListingsFilter() {
             <p style="font-size:0.8rem; color:#64748b; margin:4px 0 0 0;">Owner UID: ${escapeClaimsHtml(l.ownerUid || 'Manual verified')}</p>
           </div>
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+            <button class="btn-secondary" style="width:auto;" onclick="quickSetClaimedPosition('${safeDirId}', '${safeLid}')">📍 Pos #${posDisplay}</button>
+            <button class="btn-secondary" style="width:auto;" onclick="quickSetClaimedPrice('${safeDirId}', '${safeLid}')">💰 Price</button>
             <button class="btn-secondary" style="width:auto;" onclick="showListingForm('${safeDirId}', '${safeLid}')">Edit / Manage</button>
             ${toggleBtn}
           </div>
@@ -270,6 +277,102 @@ function drawClaimedListingsFilter() {
   }
 
   setClaimsHtml('claimsList', html);
+}
+
+async function quickSetClaimedPrice(directoryId, listingId) {
+  try {
+    const docRef = db.collection('directories').doc(directoryId);
+    const snap = await docRef.get();
+    if (!snap.exists) return alert('Directory not found.');
+
+    const listings = snap.data().listings || [];
+    const target = listings.find(l => l.id === listingId || l.slug === listingId);
+    if (!target) return alert('Listing not found.');
+
+    const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 5000;
+    const raw = prompt(`Set Annual Subscription Price (KES) for "${target.name}"\n(Used for Owner payments — never shown on public website):`, String(currentPrice));
+    if (raw === null) return;
+
+    const newPrice = parseInt(raw.trim(), 10);
+    if (isNaN(newPrice) || newPrice < 0) {
+      alert('Please enter a valid number (0 or higher).');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(docRef);
+      if (!doc.exists) throw new Error('Directory not found');
+      const arr = doc.data().listings || [];
+      const idx = arr.findIndex(l => l.id === listingId || l.slug === listingId);
+      if (idx === -1) throw new Error('Listing not found');
+      arr[idx] = { ...arr[idx], annualPriceKES: newPrice, lastEditedAt: now };
+      transaction.update(docRef, { listings: arr, lastEditedAt: now });
+    });
+
+    await renderClaimedListings();
+  } catch (err) {
+    console.error('Error setting price:', err);
+    alert('Failed to update price: ' + err.message);
+  }
+}
+
+async function quickSetClaimedPosition(directoryId, listingId) {
+  try {
+    const docRef = db.collection('directories').doc(directoryId);
+    const snap = await docRef.get();
+    if (!snap.exists) return alert('Directory not found.');
+
+    const listings = snap.data().listings || [];
+    const currentIdx = listings.findIndex(l => l.id === listingId || l.slug === listingId);
+    if (currentIdx === -1) return alert('Listing not found.');
+
+    const target = listings[currentIdx];
+    const currentPos = target.directoryPosition || (currentIdx + 1);
+    const total = listings.length;
+
+    const raw = prompt(`Set Directory Position for "${target.name}" (1 to ${total}):\nPosition #1 appears first on kedirectory.co.ke and in AI Assistant slots.`, String(currentPos));
+    if (raw === null) return;
+
+    const newPos = parseInt(raw.trim(), 10);
+    if (isNaN(newPos) || newPos < 1) {
+      alert('Please enter a valid position number (1 or higher).');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(docRef);
+      if (!doc.exists) throw new Error('Directory not found');
+      const arr = [...(doc.data().listings || [])];
+      const idx = arr.findIndex(l => l.id === listingId || l.slug === listingId);
+      if (idx === -1) throw new Error('Listing not found');
+
+      const [moved] = arr.splice(idx, 1);
+      const insertIdx = Math.min(arr.length, Math.max(0, newPos - 1));
+      arr.splice(insertIdx, 0, moved);
+
+      const renumbered = arr.map((item, i) => ({
+        ...item,
+        directoryPosition: i + 1,
+        lastEditedAt: (item.id === moved.id || item.slug === moved.slug) ? now : item.lastEditedAt
+      }));
+
+      transaction.update(docRef, { listings: renumbered, lastEditedAt: now });
+    });
+
+    try {
+      const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+      await indexFn();
+    } catch (idxErr) {
+      console.warn('Semantic index rebuild warning:', idxErr);
+    }
+
+    await renderClaimedListings();
+  } catch (err) {
+    console.error('Error setting position:', err);
+    alert('Failed to update position: ' + err.message);
+  }
 }
 
 async function toggleClaimedListingStanding(directoryId, listingId, locked, btn) {
