@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.5.1 (CURRENT STATE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.6 (CURRENT STATE)
 
 PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -10,9 +10,10 @@ URL
 admin-dashboard-dc821.web.app
 
 TABS
-Directories — Manage directory pages (create, edit, publish, delete)
+Directories — Manage directory pages (create, edit, publish, delete, plus quick Price & Position controls per listing)
 Business Pages — Manage standalone business pages (create, edit, publish, delete)
-Claims — Review and approve business owner claims
+Claims — Two sub-tabs: Pending Claims (review & approve/reject) and Claimed Listings (All / Active / Locked / Has Draft filters, quick Position, Price, Edit/Manage, and Lock/Unlock)
+Payments — Review owner payment notifications, preview pending drafts (`View Draft`), approve & unlock (1 year + applies draft through AI pipeline), reject (keeps draft), and view Payment History
 Build Status — Trigger builds, view deployment status
 
 DYNAMIC NICHES (UNLIMITED) & FIRESTORE PERSISTENCE
@@ -34,7 +35,7 @@ AI ENGINE SYSTEM (V2.2) — DEEPSEEK PRIMARY + GEMINI FALLBACK
 Primary AI: DeepSeek (Handles 99% of requests). Cheaper, Context Caching, better reasoning.
 Backup AI: Gemini (Takes over instantly if DeepSeek fails).
 Mechanism: `functions/index.js` includes `callDeepSeek()`, `callGemini()`, and a unified `callAI()` wrapper.
-Timeouts: All AI functions use `.runWith({ timeoutSeconds: 120 })` to prevent 60s cutoffs. `runOwnerUpdatePipeline` uses 300s because it chains 3 AI calls.
+Timeouts: All AI functions use `.runWith({ timeoutSeconds: 120 })` to prevent 60s cutoffs. `runOwnerUpdatePipeline`, `approvePayment`, and `adminHandleDraft` use 300s because they can chain 3 AI calls.
 
 LOCATION CLARITY RULE (V3.3)
 Every text-generating prompt (summary, blog, FAQs, location description, assistant, owner pipeline) contains: "If the location name is 'Hindi', it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language." Stored AI content only changes language when the AI actually re-runs for that listing.
@@ -45,15 +46,15 @@ Pure AI Reasoning: The Homepage chatbot sends the ENTIRE JSON index to DeepSeek.
 Conversation Memory: The ChatWidget sends the last 5 messages (`chatHistory`) to the backend, allowing the AI to understand context.
 Clickable Links: The AI is strictly prompted to output HTML `<a>` tags for phone numbers (`tel:`), WhatsApp (`wa.me`), and business pages.
 
-SECURITY & OWNER PREPARATION (V3.5)
+SECURITY & OWNER PREPARATION (V3.6)
 Custom Admin Claims: The Admin is identified via a secure custom claim (`admin: true`) set on the Auth token. This avoids hardcoded UID limits.
-Admin UID (corrected 2026-12-06): `HeFAnMcMYmezlygWylwOSga7OEv1` — read from the live token probe.
+Admin UID (fixed in both `firestore.rules` and `functions/index.js`): `HeFAnMcMYmezlygWylwOSga7OEv1`
 Admin Email: `stevemacharia356@gmail.com`
-Firestore Rules: `isAdmin()` is now claim-based (`request.auth.token.admin == true`) with the correct UID as a fallback, so a lost claim can never lock the admin out. Owners can only update their own listing's `listings` array. Only Admins can create/delete directories. The `claims` collection is strictly locked down.
+Firestore Rules: `isAdmin()` is claim-based (`request.auth.token.admin == true`) with the correct UID as fallback. Owners can only update their own listing's `listings` array. Only Admins can create/delete directories. The `claims` collection is strictly locked down. `paymentRequests/{requestId}` allows `create: if false` (Admin SDK via `submitPaymentRequest` only), `read` by `isAdmin()` or owning `ownerUid`, and `update, delete` by `isAdmin()`.
 Storage Rules: bucket-level `allow read: if true`; `isAdmin()` write is claim-based (`token.admin == true`) + correct-UID fallback.
 Cloud Functions (Claims):
 `adminGetClaims` (Admin only): Safely fetch pending claims from the server.
-`adminApproveClaim` (Admin only): Assigns `ownerUid`, sets `verified: true`, `trialStartedAt`, `trialEndsAt` (14 days), `actionsLocked: false`, `aiUpdateCount: 0`, `aiUpdateResetAt` (next month).
+`adminApproveClaim` (Admin only): Assigns `ownerUid`, sets `verified: true`, `trialStartedAt`, `trialEndsAt` (14 days), `actionsLocked: null` (defers to `trialEndsAt` so Day 15 auto-locks), `aiUpdateCount: 0`, `aiUpdateResetAt` (next month).
 `setAdminClaim` (Admin only, UID + Email guard): Failsafe to reset the custom claim.
 Schema Prep: All listings have `ownerUid: null` and `coOwnerUids: []` by default.
 The Claim Workflow: Unclaimed listings (`ownerUid: null`) show a Claim button on the public site. Once approved via the Admin Dashboard, the listing is linked to the owner and shows a blue checkmark.
@@ -61,25 +62,44 @@ The Claim Workflow: Unclaimed listings (`ownerUid: null`) show a Claim button on
 REPO HYGIENE (V3.3)
 `.gitignore` excludes `serviceAccountKey.json`, `firebase-debug.log`, and `*.backup`. The service-account private key is never committed. GitHub Actions holds its own copy via the `FIREBASE_SERVICE_ACCOUNT_BASE64` secret, so production deploys do not depend on any local machine.
 
-OWNER EDIT SYSTEM (V3.5)
-The Owner Dashboard includes two Cloud Functions to support owner editing:
+PAYMENT, DRAFT & UNLOCK SYSTEM (V3.6 — Phase A)
+Listing Fields Added:
+- `annualPriceKES` (number, default `5000`; admin sets per listing/niche; NEVER shown on the public website)
+- `directoryPosition` (number; admin sets per listing; reorders the Firestore `listings` array so public directory pages, Owner dashboard display, and AI Director Rule top-3 slots stay in sync)
+- `actionsUnlockedUntil` (ISO timestamp, set to +1 year on payment approval; checked by Engine `[slug].astro`, `isListingLocked()`, and Owner Dashboard)
+- `lastPaymentApprovedAt` (ISO timestamp)
+- `draft` (`{ name, phone, phoneDisplay, whatsapp, email, website, summary, directions, hours, coordinates, socialLinks, nicheSpecific, editedAt, editCount }` — populated when owner saves while locked)
+- `paymentHistory` (append-only array of `{ requestId, amount, method, mpesaReference, approvedAt, approvedBy, period }`)
+Collection `paymentRequests/{requestId}`:
+- `{ listingId, listingSlug, listingName, directoryId, directoryName, ownerUid, ownerEmail, amountKES, mpesaReference, hasDraft, draftEditCount, status, createdAt, approvedAt, approvedBy, rejectedAt, rejectedBy, rejectionReason }`
+Shared Locking & AI Pipeline Helpers (`functions/index.js`):
+- `isListingLocked(listing, now)`: true when `verified === true` AND (`actionsLocked === true` OR (`actionsLocked === false` and `actionsUnlockedUntil` expired) OR (`actionsLocked == null` and `trialEndsAt` expired)).
+- `applyOwnerUpdateAndAI(oldListing, newData, dirData, now)`: syncs `phoneDisplay` when `phone` is sent without `phoneDisplay`, merges live fields, checks `aiTriggerFields` + 5/month quota, runs Summary → FAQs → Blog.
+- `runOwnerUpdatePipeline`: if `isListingLocked()` is true, saves edits to `listing.draft` (increments `editCount`, leaves live fields untouched, spends 0 AI quota) and returns `{ savedAsDraft: true }`; otherwise runs `applyOwnerUpdateAndAI()` and returns `{ savedAsDraft: false }`.
+- `submitPaymentRequest`: owner-callable (`verifyListingOwnership`); deduplicates pending requests for the same listing and creates `paymentRequests` doc.
+- `adminGetPaymentRequests` (Admin only): fetches up to 100 latest requests.
+- `approvePayment` (Admin only, 300s): if `listing.draft` exists, runs draft through `applyOwnerUpdateAndAI()` and clears `draft`; sets `actionsLocked: false`, `actionsUnlockedUntil: +1 year`, `lastPaymentApprovedAt`, appends `paymentHistory`, marks request `approved`.
+- `rejectPayment` (Admin only): marks request `rejected` with optional `rejectionReason`; preserves `listing.draft`.
+- `adminSetListingStanding` (Admin only): manual Lock (`true`) / Unlock (`false`) override; clears expired `actionsUnlockedUntil` when manually unlocking.
+- `adminHandleDraft` (Admin only, 300s): approves draft (through full `applyOwnerUpdateAndAI()`) or rejects/clears draft directly from listing edit view.
+
+OWNER EDIT SYSTEM (V3.6)
+The Owner Dashboard uses:
 `sanitizeOwnerInput` (Typo Catcher)
 Called before saving edits. Payload: `{ listingId, directoryId, fields }`.
 Uses DeepSeek/Gemini to check for typos, capitalization, and grammar errors.
 Returns `{ hasIssues, corrected, issues }`. Owner can accept or reject corrections.
-`runOwnerUpdatePipeline` (Smart AI Orchestrator)
+`runOwnerUpdatePipeline` (Smart AI Orchestrator + Draft Mode)
 Payload: `{ directoryId, listingId, newData }`.
-The browser does NOT write Firestore directly; this function performs the single authoritative write via Admin SDK, then runs AI.
-Compares old vs new listing data.
+The browser does NOT write Firestore directly; this function performs the single authoritative write via Admin SDK, then either saves to `listing.draft` (if locked) or runs Summary → FAQs → Blog (if unlocked).
 AI-triggering fields: `name`, `summary`, `phone`, `phoneDisplay`, `whatsapp`, `directions`, `hours`, `nicheSpecific`.
 Non-AI fields: `email`, `website`, `socialLinks` (saved but do not trigger AI).
-If AI-triggering fields changed → runs Summary → FAQs → Blog (in order).
 Enforces quota: 5 AI runs/month per listing (resets 1st of every month).
-Admin can override the quota.
-Increments `aiUpdateCount`, stores `aiUpdateResetAt`.
 
-ADMIN LISTING SAVE PRESERVATION (V3.4)
-`js/listings.js` `saveListing` now spreads a deep copy of the stored listing before overriding the edited fields, so `trialStartedAt`, `trialEndsAt`, `actionsLocked`, `aiUpdateCount`, `aiUpdateResetAt`, and any future field survive every admin save. Previously an admin save replaced the whole listing object and silently wiped these fields.
+ADMIN LISTING SAVE PRESERVATION & QUICK CONTROLS (V3.6)
+`js/listings.js` `saveListing` spreads a deep copy of `window._existingListing` before overriding edited fields, preserving `trialStartedAt`, `trialEndsAt`, `actionsLocked`, `actionsUnlockedUntil`, `paymentHistory`, `draft`, `aiUpdateCount`, `aiUpdateResetAt`, and any future field. It also saves `annualPriceKES` and `directoryPosition` (reordering the `listings` array when a positive `directoryPosition` is provided), renders Subscription & Standing controls (manual Lock/Unlock), and renders any Pending Owner Draft with Approve/Reject Draft buttons.
+`js/directories.js` `editDirectory` shows each listing's Position (`#1..#N`) and Annual Plan (`KES .../yr`) with quick `Pos` and `Price` buttons (changing Position reorders `listings` in a Firestore transaction and rebuilds the semantic index).
+`js/claims.js` includes a `Claimed Listings` sub-tab alongside `Pending Claims`, with filters (`All`, `Active / Trial`, `Locked`, `Has Draft`) and quick `Pos`, `Price`, `Edit / Manage`, and `Lock / Unlock` buttons.
 
 GALLERY REMOVAL (V3.5 - 2026-12-07)
 The entire owner gallery feature has been REMOVED from the system:
@@ -87,7 +107,7 @@ The entire owner gallery feature has been REMOVED from the system:
 - 26 orphaned files deleted from Firebase Storage under `owners/{uid}/galleries/...`.
 - `uploadOwnerGalleryPhoto` Cloud Function permanently deleted from Firebase.
 - Gallery UI removed from `edit-listing.html` (Owner Dashboard).
-Reason: Firebase Storage 403 reads on `firebasestorage.app` bucket could not be resolved even after IAM policy + `predefinedAcl` + `makePublic()` attempts. Simplified system by removing the feature entirely.
+Reason: Firebase Storage 403 reads on `firebasestorage.app` bucket could not be resolved even after IAM policy + `predefinedAcl` + `makePublic()` attempts. Simplified system by removing the feature entirely. (Scheduled to return in Phase B via a second Firebase project.)
 
 AI ASSISTANT (V2.7 - CONVERSATIONAL + PREMIUM SLOTS)
 Cloud Function: `askDirectoryAssistant`.
@@ -99,7 +119,7 @@ If 1-3 listings exist, it lists them all.
 If 4+ listings exist, it lists ONLY the FIRST 3 (Premium slots) and adds a clickable link to "View Full Directory".
 GATED PARAMETER (V3.5.1, verified 2026-12-07): Accepts an optional `gated` boolean parameter. When `gated: true` (claimed listing past trial, or admin force-locked), the function strips phone/whatsapp from the prompt AND instructs the AI to refuse all contact information, directing users to the Kedirectory Helpline instead. When `gated: false` or absent, normal contact-info behavior applies. Verified working on the gated New Joy Guesthouse page.
 
-CLOUD FUNCTIONS (15 TOTAL)
+CLOUD FUNCTIONS (22 TOTAL)
 `processImage` — Converts images to WebP (only fires on paths containing `-raw.`; not used by client uploads).
 `triggerPublish` — GitHub repository_dispatch proxy.
 `rebuildSemanticIndex` — Builds the JSON "Brain" file.
@@ -112,10 +132,16 @@ CLOUD FUNCTIONS (15 TOTAL)
 `generateNicheLayout` — Generates `directoryCard` and `listingPage` JSON with populated `fields` arrays.
 `askDirectoryAssistant` — Conversational RAG assistant. Accepts `gated` parameter. When gated, strips contact info and refuses to provide phone/whatsapp.
 `adminGetClaims` — Securely fetches pending claims.
-`adminApproveClaim` — Securely approves claims + starts trial.
+`adminApproveClaim` — Securely approves claims + starts 14-day trial (`actionsLocked: null`).
 `setAdminClaim` — One-time failsafe to set custom claim (UID+Email guard).
 `sanitizeOwnerInput` — AI typo catcher for owner edits.
-`runOwnerUpdatePipeline` — Smart AI orchestrator (5/month per listing).
+`runOwnerUpdatePipeline` — Smart AI orchestrator (5/month per listing) + Draft mode when listing is locked.
+`submitPaymentRequest` — Owner-callable payment notification (`paymentRequests` collection).
+`adminGetPaymentRequests` — Admin-only fetch of pending & historical payment requests.
+`approvePayment` — Admin-only payment approval (applies draft through full AI pipeline, clears draft, unlocks 1 year, logs `paymentHistory`).
+`rejectPayment` — Admin-only payment rejection (keeps draft intact).
+`adminSetListingStanding` — Admin-only manual Lock/Unlock override.
+`adminHandleDraft` — Admin-only direct Approve Draft (full AI pipeline) or Reject Draft.
 
 REMOVED (deleted from code and dormant in Firebase):
 `migrateAddOwnerFields` — Ran once, no longer needed.
@@ -126,23 +152,24 @@ Admin photo-gallery UI + handlers in `js/listings.js` — removed 2026-12-06.
 FOLDER STRUCTURE
 directory-dashboard/
 ├── index.html — Login page
-├── dashboard.html — Main dashboard with 4 tabs
+├── dashboard.html — Main dashboard with 5 tabs (Directories, Business Pages, Claims, Payments, Build Status)
 ├── css/styles.css — Dashboard styles
 ├── js/firebase-config.js — Firebase initialization
 ├── js/auth.js — Auth state
 ├── js/utils.js — Slug generation, validation
 ├── js/form-engine.js — renderNicheForm + AI field helpers; NO hardcoded niche arrays; Firestore-first
 ├── js/image-upload.js — Direct upload with compression (thumbnail path only)
-├── js/directories.js — Directory management
-├── js/listings.js — Listing form; admin gallery UI removed; saveListing preserves stored trial/quota/lock fields via deep-copy spread
+├── js/directories.js — Directory management + quick Position & Price controls per listing
+├── js/listings.js — Listing form; deep-copy save preservation; annualPriceKES & directoryPosition reordering; Standing & Draft controls
 ├── js/business.js — Business pages
 ├── js/publish.js — Publish button
-├── js/claims.js — Claims tab; null-guarded rendering via setClaimsHtml
-├── functions/index.js — 15 Cloud Functions
+├── js/claims.js — Claims tab (Pending Claims + Claimed Listings sub-tabs with quick Position, Price, Lock/Unlock)
+├── js/payments.js — Payments tab (Pending Requests, inline View Draft, Approve/Reject, Payment History)
+├── functions/index.js — 22 Cloud Functions
 ├── functions/clean-gallery.js — One-time DB cleanup script (can be deleted)
 ├── functions/clean-storage-galleries.js — One-time Storage cleanup script (can be deleted)
 ├── firebase.json — Hosting + Firestore + Storage rules config (storage block pins bucket directory-engine-7a41f.firebasestorage.app)
-├── firestore.rules — Security rules (claim-based isAdmin)
+├── firestore.rules — Security rules (claim-based isAdmin + paymentRequests rules)
 ├── storage.rules — Storage rules (claim-based isAdmin + public read)
 └── DASHBOARD-KNOWLEDGE.md — This file
 
@@ -150,14 +177,15 @@ WORKFLOW
 Login at admin-dashboard-dc821.web.app
 Create directory — type niche, location, county, sub-county
 Generate location description (Short, 2 paragraphs)
-Add listings — dynamic form per niche
+Add listings — dynamic form per niche, set annual price (KES) & directory position
 Generate summary/blog/FAQs with AI
 Upload thumbnail — alt text can be generated for the thumbnail
 Save as draft or publish
-Approve Claims in the new Claims tab
+Approve Claims in Claims → Pending Claims; manage active/trial/locked listings in Claims → Claimed Listings
+Review & approve owner payments in Payments tab (applies any pending draft + unlocks 1 year)
 Trigger build → engine rebuilds → live at kedirectory.co.ke
 
-CURRENT DATA STATE (V3.5)
+CURRENT DATA STATE (V3.6)
 The 5 original niches have matching `fields`, `layout`, and listing data; their pages render Quick Facts and Details correctly.
 Custom niches created before the field regeneration hold original field names in their stored `layout` and in unedited listing data, while their stored `fields` carry regenerated names.
 
