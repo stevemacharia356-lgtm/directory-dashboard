@@ -7,6 +7,22 @@ const fs = require('fs');
 
 admin.initializeApp();
 
+const IMAGES_BUCKET = 'kedirectory-images.firebasestorage.app';
+
+function getImagesBucket() {
+  const appName = 'kedirectoryImagesApp';
+  let imagesApp = admin.apps.find(a => a && a.name === appName);
+  if (!imagesApp) {
+    const serviceAccountPath = path.join(__dirname, 'serviceAccountImages.json');
+    const serviceAccount = require(serviceAccountPath);
+    imagesApp = admin.initializeApp({
+      credential: admin.credential.cert(serviceAccount),
+      storageBucket: IMAGES_BUCKET
+    }, appName);
+  }
+  return imagesApp.storage().bucket(IMAGES_BUCKET);
+}
+
 // ============================================
 // SECURITY & AUTH HELPERS
 // ============================================
@@ -72,7 +88,8 @@ function isListingLocked(listing, now = new Date()) {
 function extractDraftPayload(newData) {
   const allowedKeys = [
     'name', 'phone', 'phoneDisplay', 'whatsapp', 'email', 'website',
-    'summary', 'directions', 'hours', 'coordinates', 'socialLinks', 'nicheSpecific'
+    'summary', 'directions', 'hours', 'coordinates', 'socialLinks', 'nicheSpecific',
+    'gallery'
   ];
   const draftFields = {};
   allowedKeys.forEach(key => {
@@ -826,7 +843,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
   const oldListing = listings[listingIndex];
   const now = new Date();
 
-  // PHASE A: If locked, save changes to listing.draft without touching live fields or spending AI quota
+  // PHASE A/B: If locked, save changes (including gallery) to listing.draft without touching live fields or spending AI quota
   if (isListingLocked(oldListing, now)) {
     const existingDraft = oldListing.draft || {};
     const draftFields = extractDraftPayload(newData);
@@ -1204,4 +1221,78 @@ exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCa
     quotaExceeded: pipelineResult.quotaExceeded,
     functionsRun: pipelineResult.functionsRun
   };
+});
+
+// ============================================
+// 23. OWNER: UPLOAD GALLERY PHOTO TO IMAGES PROJECT (Phase B)
+// ============================================
+exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, memory: '512MB' }).https.onCall(async (data, context) => {
+  const { directoryId, listingId, category, imageBase64, businessName, niche } = data || {};
+  await verifyListingOwnership(context, listingId, directoryId);
+
+  if (!imageBase64 || typeof imageBase64 !== 'string') {
+    throw new functions.https.HttpsError('invalid-argument', 'imageBase64 is required.');
+  }
+
+  const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
+  const inputBuffer = Buffer.from(cleanBase64, 'base64');
+  if (!inputBuffer.length) {
+    throw new functions.https.HttpsError('invalid-argument', 'Empty image payload.');
+  }
+
+  const safeDir = String(directoryId).toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'dir';
+  const safeListing = String(listingId).toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'listing';
+  const categoryLabel = String(category || 'General').trim() || 'General';
+  const safeCat = categoryLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'photo';
+  const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const objectPath = `owners/${safeDir}/${safeListing}/${safeCat}-${uniqueId}.webp`;
+
+  try {
+    // Auto-rotate per EXIF orientation, resize max 800px wide, encode WebP
+    const webpBuffer = await sharp(inputBuffer)
+      .rotate()
+      .resize({ width: 800, withoutEnlargement: true })
+      .webp({ quality: 80 })
+      .toBuffer();
+
+    const bucket = getImagesBucket();
+    const file = bucket.file(objectPath);
+
+    await file.save(webpBuffer, {
+      metadata: {
+        contentType: 'image/webp',
+        cacheControl: 'public, max-age=31536000'
+      },
+      resumable: false
+    });
+
+    try {
+      await file.makePublic();
+    } catch (aclErr) {
+      console.warn('makePublic warning (IAM public read active):', aclErr.message);
+    }
+
+    const publicUrl = `https://storage.googleapis.com/${IMAGES_BUCKET}/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
+
+    // Generate concise AI alt text (with clean fallback if vision AI is unavailable)
+    let altText = `${businessName || 'Business'} ${categoryLabel} photo`.trim();
+    try {
+      const altPrompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}", in the "${categoryLabel}" gallery category. Describe only what is visible. Output ONLY the plain string.`;
+      const aiAlt = await callAI(altPrompt, false, webpBuffer.toString('base64'), 'image/webp');
+      if (aiAlt && aiAlt.trim()) {
+        altText = aiAlt.trim().replace(/^["']|["']$/g, '').slice(0, 140);
+      }
+    } catch (altErr) {
+      console.warn('Alt text AI fallback used:', altErr.message);
+    }
+
+    return {
+      success: true,
+      url: publicUrl,
+      altText: altText
+    };
+  } catch (error) {
+    console.error('uploadGalleryPhotoToImages failed:', error);
+    throw new functions.https.HttpsError('internal', 'Failed to upload gallery photo: ' + error.message);
+  }
 });
