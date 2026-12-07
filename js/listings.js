@@ -1,8 +1,80 @@
+function escapeListingHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getAdminStandingSummary(listing) {
+  if (!listing) return { label: 'New Listing', color: '#64748b', bg: '#f1f5f9', isLocked: false };
+  if (listing.verified !== true) return { label: 'Unclaimed (Publicly Open)', color: '#92400e', bg: '#fef3c7', isLocked: false };
+
+  const nowMs = Date.now();
+  const rawLock = listing.actionsLocked;
+
+  if (rawLock === true) {
+    return { label: '🔒 Force-Locked by Admin', color: '#b91c1c', bg: '#fee2e2', isLocked: true };
+  }
+
+  if (rawLock === false) {
+    if (listing.actionsUnlockedUntil) {
+      const unlockMs = new Date(listing.actionsUnlockedUntil).getTime();
+      const dateStr = new Date(listing.actionsUnlockedUntil).toLocaleDateString('en-KE');
+      if (Number.isFinite(unlockMs) && nowMs > unlockMs) {
+        return { label: `🔒 Paid Period Expired (${dateStr})`, color: '#b91c1c', bg: '#fee2e2', isLocked: true };
+      }
+      return { label: `🔓 Paid & Unlocked (until ${dateStr})`, color: '#15803d', bg: '#dcfce7', isLocked: false };
+    }
+    return { label: '🔓 Manually Unlocked', color: '#15803d', bg: '#dcfce7', isLocked: false };
+  }
+
+  if (listing.trialEndsAt) {
+    const trialMs = new Date(listing.trialEndsAt).getTime();
+    const dateStr = new Date(listing.trialEndsAt).toLocaleDateString('en-KE');
+    if (Number.isFinite(trialMs) && nowMs > trialMs) {
+      return { label: `🔒 14-Day Trial Expired (${dateStr})`, color: '#b91c1c', bg: '#fee2e2', isLocked: true };
+    }
+    return { label: `⏳ Active 14-Day Trial (ends ${dateStr})`, color: '#b45309', bg: '#fef3c7', isLocked: false };
+  }
+
+  return { label: '✅ Claimed & Open', color: '#15803d', bg: '#dcfce7', isLocked: false };
+}
+
+function buildPendingDraftHtml(directorySlug, listing) {
+  if (!listing || !listing.draft || typeof listing.draft !== 'object') return '';
+  const draft = listing.draft;
+  const keys = Object.keys(draft).filter(k => k !== 'editedAt' && k !== 'editCount');
+  const editedText = draft.editedAt ? new Date(draft.editedAt).toLocaleString('en-KE') : 'Unknown';
+  const editCount = Number(draft.editCount || 1);
+
+  const fieldsHtml = keys.map(k => {
+    const v = draft[k];
+    const display = (v && typeof v === 'object') ? JSON.stringify(v) : String(v || '');
+    return `<div style="margin:0.35rem 0; font-size:0.88rem; border-bottom:1px dashed #cbd5e1; padding-bottom:0.3rem;"><strong>${escapeListingHtml(k)}:</strong> ${escapeListingHtml(display)}</div>`;
+  }).join('');
+
+  return `
+    <div style="margin-top:1.25rem; background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:1rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.5rem;">
+        <strong style="color:#1e40af;">📝 Pending Owner Draft (${editCount} edit${editCount === 1 ? '' : 's'})</strong>
+        <span style="font-size:0.8rem; color:#475569;">Last edited: ${escapeListingHtml(editedText)}</span>
+      </div>
+      <div style="margin-bottom:0.75rem;">${fieldsHtml || '<p style="margin:0; color:#64748b;">No changed fields in draft.</p>'}</div>
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+        <button type="button" class="btn-primary" id="btnApproveDraft" onclick="handleListingDraft('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(listing.id)}', 'approve')" style="width:auto;">✅ Approve Draft (Go Live + AI)</button>
+        <button type="button" class="btn-danger" id="btnRejectDraft" onclick="handleListingDraft('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(listing.id)}', 'reject')" style="width:auto;">❌ Reject Draft</button>
+      </div>
+    </div>
+  `;
+}
+
 // Show listing form for creating or editing a listing
 async function showListingForm(directorySlug, listingId) {
   const doc = await db.collection('directories').doc(directorySlug).get();
   const dirData = doc.data();
-  const existingListing = listingId ? (dirData.listings || []).find(l => l.id === listingId) : null;
+  const existingListing = listingId ? (dirData.listings || []).find(l => l.id === listingId || l.slug === listingId) : null;
   
   // Store directory context for summary generation
   window._dirLocation = dirData.locationDisplay || '';
@@ -12,6 +84,28 @@ async function showListingForm(directorySlug, listingId) {
   if (typeof navigateToView === 'function') {
     navigateToView('listing-detail', null);
   }
+
+  const standing = getAdminStandingSummary(existingListing);
+  const annualPriceVal = (existingListing && existingListing.annualPriceKES !== undefined && existingListing.annualPriceKES !== null)
+    ? existingListing.annualPriceKES
+    : 5000;
+  const positionVal = (existingListing && existingListing.directoryPosition) ? existingListing.directoryPosition : '';
+
+  const standingSectionHtml = existingListing ? `
+    <div style="margin-top:1rem; padding:1rem; border-radius:8px; background:${standing.bg}; border:1px solid #e2e8f0;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+        <div>
+          <strong style="display:block; margin-bottom:0.2rem;">Subscription & Standing</strong>
+          <span style="color:${standing.color}; font-weight:600;">${escapeListingHtml(standing.label)}</span>
+        </div>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <button type="button" class="btn-danger" id="btnForceLock" onclick="setListingStanding('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(existingListing.id)}', true)" style="width:auto;">🔒 Lock Listing</button>
+          <button type="button" class="btn-success" id="btnForceUnlock" onclick="setListingStanding('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(existingListing.id)}', false)" style="width:auto;">🔓 Unlock Listing</button>
+        </div>
+      </div>
+    </div>
+    ${buildPendingDraftHtml(directorySlug, existingListing)}
+  ` : '';
 
   const content = document.getElementById('content');
   content.innerHTML = `
@@ -24,7 +118,7 @@ async function showListingForm(directorySlug, listingId) {
       <h3>Common Details</h3>
       <div class="form-group">
         <label>Business Name *</label>
-        <input type="text" id="listingName" value="${existingListing?.name || ''}">
+        <input type="text" id="listingName" value="${escapeListingHtml(existingListing?.name || '')}">
       </div>
       <div class="form-group">
         <label>Claim Status</label>
@@ -33,26 +127,37 @@ async function showListingForm(directorySlug, listingId) {
           <option value="true" ${existingListing?.verified === true ? 'selected' : ''}>✓ Claimed by Business Owner</option>
         </select>
       </div>
-      <div class="form-group">
+      <div style="display:flex; gap:1rem; flex-wrap:wrap;">
+        <div class="form-group" style="flex:1; min-width:180px;">
+          <label>Annual Price (KES)</label>
+          <input type="number" id="listingAnnualPrice" min="0" step="100" value="${annualPriceVal}">
+        </div>
+        <div class="form-group" style="flex:1; min-width:180px;">
+          <label>Directory Position (optional)</label>
+          <input type="number" id="listingPosition" min="1" step="1" placeholder="e.g., 1, 2, 3" value="${positionVal}">
+        </div>
+      </div>
+      ${standingSectionHtml}
+      <div class="form-group" style="margin-top:1rem;">
         <label>Summary Description</label>
-        <textarea id="listingSummary">${existingListing?.summary || ''}</textarea>
+        <textarea id="listingSummary">${escapeListingHtml(existingListing?.summary || '')}</textarea>
         <button class="btn-secondary" id="btnGenSummary" onclick="generateSummary()" style="width:auto; margin-top:0.5rem;">✨ Generate Summary</button>
       </div>
       <div class="form-group">
         <label>Phone Number</label>
-        <input type="text" id="listingPhone" value="${existingListing?.phoneDisplay || ''}" onblur="this.value = formatPhoneInternational(this.value)">
+        <input type="text" id="listingPhone" value="${escapeListingHtml(existingListing?.phoneDisplay || '')}" onblur="this.value = formatPhoneInternational(this.value)">
       </div>
       <div class="form-group">
         <label>WhatsApp Number</label>
-        <input type="text" id="listingWhatsapp" value="${existingListing?.whatsapp || ''}" onblur="this.value = formatPhoneInternational(this.value)">
+        <input type="text" id="listingWhatsapp" value="${escapeListingHtml(existingListing?.whatsapp || '')}" onblur="this.value = formatPhoneInternational(this.value)">
       </div>
       <div class="form-group">
         <label>WhatsApp Message Template</label>
-        <textarea id="listingWhatsappMsg">${existingListing?.whatsappMessage || 'Hello, I saw this on ' + dirData.nicheDisplay + ' in ' + dirData.locationDisplay + '. Is there availability?'}</textarea>
+        <textarea id="listingWhatsappMsg">${escapeListingHtml(existingListing?.whatsappMessage || 'Hello, I saw this on ' + dirData.nicheDisplay + ' in ' + dirData.locationDisplay + '. Is there availability?')}</textarea>
       </div>
       <div class="form-group">
         <label>Written Directions</label>
-        <textarea id="listingDirections" placeholder="e.g., From the bus stop, walk 200m towards the market...">${existingListing?.directions || ''}</textarea>
+        <textarea id="listingDirections" placeholder="e.g., From the bus stop, walk 200m towards the market...">${escapeListingHtml(existingListing?.directions || '')}</textarea>
       </div>
       <div class="form-group">
         <label>Latitude (Kenya: -5 to 5)</label>
@@ -65,11 +170,11 @@ async function showListingForm(directorySlug, listingId) {
       <div class="form-group">
         <label>Thumbnail Photo (optional)</label>
         <input type="file" id="listingPhoto" accept="image/*">
-        <div id="thumbnailPreview">${existingListing?.thumbnail ? '<img src="' + existingListing.thumbnail + '" alt="' + (existingListing.thumbnailAlt || '') + '" class="image-preview">' : ''}</div>
+        <div id="thumbnailPreview">${existingListing?.thumbnail ? '<img src="' + escapeListingHtml(existingListing.thumbnail) + '" alt="' + escapeListingHtml(existingListing.thumbnailAlt || '') + '" class="image-preview">' : ''}</div>
       </div>
       <div class="form-group">
         <label>Photo Alt Text</label>
-        <input type="text" id="listingPhotoAlt" value="${existingListing?.thumbnailAlt || ''}">
+        <input type="text" id="listingPhotoAlt" value="${escapeListingHtml(existingListing?.thumbnailAlt || '')}">
         <button class="btn-secondary" id="btnGenThumbnailAlt" onclick="generateThumbnailAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button>
       </div>
 
@@ -78,7 +183,7 @@ async function showListingForm(directorySlug, listingId) {
 
       <h3 style="margin-top:1.5rem;">FAQs</h3>
       <div id="listingFaqsContainer">
-        ${(existingListing?.faqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + faq.question + '" id="lfaqQ' + idx + '"></div><div class="form-group"><textarea id="lfaqA' + idx + '">' + faq.answer + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('')}
+        ${(existingListing?.faqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + escapeListingHtml(faq.question) + '" id="lfaqQ' + idx + '"></div><div class="form-group"><textarea id="lfaqA' + idx + '">' + escapeListingHtml(faq.answer) + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('')}
       </div>
       <button class="btn-primary" id="btnGenerateFaqs" onclick="generateFAQsForListing('${directorySlug}')" style="width:auto; margin-top:0.5rem;">✨ Generate FAQs with AI</button>
       <button class="btn-secondary" onclick="addListingFaqRow()" style="margin-left:0.5rem;">+ Add FAQ</button>
@@ -86,28 +191,28 @@ async function showListingForm(directorySlug, listingId) {
       <h3 style="margin-top:1.5rem;">Blog Review</h3>
       <div class="form-group">
         <label>Target Keyword</label>
-        <input type="text" id="blogKeyword" value="${existingListing?.blogKeyword || ''}" placeholder="e.g., best bakery in Hindi">
+        <input type="text" id="blogKeyword" value="${escapeListingHtml(existingListing?.blogKeyword || '')}" placeholder="e.g., best bakery in Hindi">
       </div>
       <div class="form-group">
         <label>Standout Feature</label>
-        <textarea id="blogStandout">${existingListing?.blogStandout || ''}</textarea>
+        <textarea id="blogStandout">${escapeListingHtml(existingListing?.blogStandout || '')}</textarea>
       </div>
       <div class="form-group">
         <label>Owner Story</label>
-        <textarea id="blogOwnerStory">${existingListing?.blogOwnerStory || ''}</textarea>
+        <textarea id="blogOwnerStory">${escapeListingHtml(existingListing?.blogOwnerStory || '')}</textarea>
       </div>
       <button class="btn-primary" id="btnGenerateBlog" onclick="generateBlogForListing('${directorySlug}')" style="width:auto; margin-bottom:1rem;">✨ Generate Blog with AI</button>
       <div class="form-group">
         <label>Blog Title</label>
-        <input type="text" id="blogTitle" value="${existingListing?.blog?.title || ''}">
+        <input type="text" id="blogTitle" value="${escapeListingHtml(existingListing?.blog?.title || '')}">
       </div>
       <div class="form-group">
         <label>Blog Excerpt</label>
-        <textarea id="blogExcerpt">${existingListing?.blog?.excerpt || ''}</textarea>
+        <textarea id="blogExcerpt">${escapeListingHtml(existingListing?.blog?.excerpt || '')}</textarea>
       </div>
       <div class="form-group">
         <label>Blog Body</label>
-        <textarea id="blogBody" style="min-height:200px;">${existingListing?.blog?.body || ''}</textarea>
+        <textarea id="blogBody" style="min-height:200px;">${escapeListingHtml(existingListing?.blog?.body || '')}</textarea>
       </div>
 
       <div style="display:flex; gap:1rem; margin-top:1rem; flex-wrap:wrap;">
@@ -131,8 +236,80 @@ async function showListingForm(directorySlug, listingId) {
   window._existingOwnerUid = existingListing?.ownerUid || null; // Preserve existing owner
   window._existingCoOwnerUids = existingListing?.coOwnerUids || []; // Preserve existing co-owners
   // FULL SNAPSHOT (V3.4): the save spreads this so trial/quota/lock and any
-  // future fields survive every Admin save. Gallery is preserved through it.
+  // future fields survive every Admin save.
   window._existingListing = existingListing ? JSON.parse(JSON.stringify(existingListing)) : null;
+}
+
+async function setListingStanding(directorySlug, listingId, locked) {
+  const actionLabel = locked ? 'LOCK' : 'UNLOCK';
+  if (!confirm(`${actionLabel} this listing's contact actions? (Unsaved edits on this form will be reloaded.)`)) return;
+
+  const lockBtn = document.getElementById('btnForceLock');
+  const unlockBtn = document.getElementById('btnForceUnlock');
+  if (lockBtn) lockBtn.disabled = true;
+  if (unlockBtn) unlockBtn.disabled = true;
+
+  try {
+    const fn = functions.httpsCallable('adminSetListingStanding');
+    await fn({ directoryId: directorySlug, listingId: listingId, locked: locked });
+    alert(`Listing ${locked ? 'locked' : 'unlocked'}! Run a Build in the Build Status tab to publish to kedirectory.co.ke.`);
+    showListingForm(directorySlug, listingId);
+  } catch (error) {
+    console.error('Standing update failed:', error);
+    alert('Failed to update standing: ' + error.message);
+    if (lockBtn) lockBtn.disabled = false;
+    if (unlockBtn) unlockBtn.disabled = false;
+  }
+}
+
+async function handleListingDraft(directorySlug, listingId, action) {
+  const msg = action === 'approve'
+    ? 'Approve this owner draft? Changes will be applied live and AI Summary/FAQs/Blog will regenerate if content changed.'
+    : 'Reject and discard this owner draft? Live listing content will remain unchanged.';
+  if (!confirm(msg)) return;
+
+  const approveBtn = document.getElementById('btnApproveDraft');
+  const rejectBtn = document.getElementById('btnRejectDraft');
+  if (approveBtn) {
+    approveBtn.disabled = true;
+    if (action === 'approve') approveBtn.textContent = 'Approving & Running AI...';
+  }
+  if (rejectBtn) {
+    rejectBtn.disabled = true;
+    if (action === 'reject') rejectBtn.textContent = 'Rejecting...';
+  }
+
+  try {
+    const fn = functions.httpsCallable('adminHandleDraft');
+    const res = await fn({ directoryId: directorySlug, listingId: listingId, action: action });
+    const d = res.data || {};
+
+    if (action === 'approve') {
+      try {
+        const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+        await indexFn();
+      } catch (e) {
+        console.warn('Semantic index rebuild warning:', e);
+      }
+
+      alert(
+        d.aiRan
+          ? `Draft approved and AI updated (${(d.functionsRun || []).join(', ')})!`
+          : d.quotaExceeded
+            ? 'Draft approved! (Monthly AI limit reached — core fields updated.)'
+            : 'Draft approved and applied to the live listing!'
+      );
+    } else {
+      alert('Draft rejected and cleared.');
+    }
+
+    showListingForm(directorySlug, listingId);
+  } catch (error) {
+    console.error('Draft action failed:', error);
+    alert('Draft action failed: ' + error.message);
+    if (approveBtn) { approveBtn.disabled = false; approveBtn.textContent = '✅ Approve Draft (Go Live + AI)'; }
+    if (rejectBtn) { rejectBtn.disabled = false; rejectBtn.textContent = '❌ Reject Draft'; }
+  }
 }
 
 async function generateSummary() {
@@ -317,6 +494,11 @@ async function saveListing(directorySlug, listingId) {
   try {
     const name = document.getElementById('listingName').value.trim();
     const verified = document.getElementById('listingVerified').value === 'true';
+    const annualPriceRaw = parseInt(document.getElementById('listingAnnualPrice').value, 10);
+    const annualPriceKES = (!isNaN(annualPriceRaw) && annualPriceRaw >= 0) ? annualPriceRaw : 5000;
+    const positionRaw = parseInt(document.getElementById('listingPosition').value, 10);
+    const directoryPosition = (!isNaN(positionRaw) && positionRaw > 0) ? positionRaw : null;
+
     const summary = document.getElementById('listingSummary').value.trim();
     const phoneDisplay = document.getElementById('listingPhone').value.trim();
     const phone = formatPhoneInternational(phoneDisplay);
@@ -346,18 +528,20 @@ async function saveListing(directorySlug, listingId) {
     const existingCoOwnerUids = window._existingCoOwnerUids || [];
 
     // PRESERVATION (V3.4): start from a deep copy of the stored listing so
-    // trial dates, actionsLocked, AI quota fields, gallery and any future
-    // fields survive the save. Only edited fields are overridden below.
+    // trial dates, actionsLocked, actionsUnlockedUntil, paymentHistory, draft,
+    // AI quota fields, and any future fields survive the save.
     const base = window._existingListing ? JSON.parse(JSON.stringify(window._existingListing)) : {};
 
     const listingData = Object.assign({}, base, {
-      id: id, name: name, slug: slug, verified: verified, 
+      id: id, name: name, slug: slug, verified: verified,
+      annualPriceKES: annualPriceKES,
+      directoryPosition: directoryPosition,
       ownerUid: existingOwnerUid, // Preserve existing, or null if new
       coOwnerUids: existingCoOwnerUids, // Preserve existing, or [] if new
       summary: summary, thumbnail: existingThumbnail, thumbnailAlt: photoAlt, thumbnailStatus: 'ready',
       phone: phone, phoneDisplay: phoneDisplay, whatsapp: whatsapp, whatsappMessage: whatsappMessage,
       directions: directions, coordinates: { lat: lat, lng: lng }, faqs: [],
-      gallery: base.gallery || [], // Gallery is owned by the Owner Dashboard now
+      gallery: base.gallery || [],
       blogKeyword: blogKeyword, blogStandout: blogStandout, blogOwnerStory: blogOwnerStory,
       blog: { title: blogTitle || '', slug: (blogTitle || 'review').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), excerpt: blogExcerpt || '', body: blogBody || '', lastModified: now },
       nicheSpecific: window._nicheForm ? window._nicheForm.getValues() : {}, lastEditedAt: now
@@ -393,7 +577,7 @@ async function saveListing(directorySlug, listingId) {
       const data = doc.data();
       const listings = data.listings || [];
       if (listingId) {
-        const index = listings.findIndex(l => l.id === listingId);
+        const index = listings.findIndex(l => l.id === listingId || l.slug === listingId);
         if (index !== -1) {
           if (!listingData.thumbnail) listingData.thumbnail = listings[index].thumbnail;
           listings[index] = listingData;
