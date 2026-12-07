@@ -1,6 +1,9 @@
-node_modules/ 
-admin/ 
-"*.backup" 
+node_modules/
+admin/
+"*.backup"
 serviceAccountKey.json
+serviceAccountImages.json
+functions/serviceAccountImages.json
 firebase-debug.log
+firebase-debug.*.log
 *.backup
