@@ -1296,3 +1296,76 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
     throw new functions.https.HttpsError('internal', 'Failed to upload gallery photo: ' + error.message);
   }
 });
+
+// ============================================
+// 24. AI / FIRESTORE: GET OR GENERATE NICHE GALLERY CATEGORIES (Phase B)
+// ============================================
+exports.getNicheGalleryCategories = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
+  const { nicheSlug, nicheName } = data || {};
+  if (!nicheSlug) {
+    throw new functions.https.HttpsError('invalid-argument', 'nicheSlug is required.');
+  }
+
+  const cleanSlug = String(nicheSlug).toLowerCase().trim();
+  const displayName = String(nicheName || nicheSlug).trim();
+
+  // Core 5 deterministic categories (instant, consistent, 0 AI cost)
+  const core5Defaults = {
+    guesthouse: ['Bedrooms', 'Bathrooms', 'Exterior & Grounds', 'Dining & Lounge', 'Amenities'],
+    hotel: ['Rooms & Suites', 'Dining & Restaurant', 'Exterior & Grounds', 'Conference & Facilities', 'Amenities'],
+    apartment: ['Living Room', 'Bedrooms', 'Kitchen', 'Bathrooms', 'Exterior & Building'],
+    school: ['Classrooms', 'Playground & Sports', 'Library & Science Labs', 'Campus & Exterior', 'Activities'],
+    health: ['Reception & Waiting Area', 'Consultation Rooms', 'Wards & Beds', 'Pharmacy & Labs', 'Exterior']
+  };
+
+  const nicheRef = admin.firestore().collection('nicheFields').doc(cleanSlug);
+  const doc = await nicheRef.get();
+
+  // If already saved in Firestore, return immediately (stays forever)
+  if (doc.exists && Array.isArray(doc.data().galleryCategories) && doc.data().galleryCategories.length > 0) {
+    return { categories: doc.data().galleryCategories, fromCache: true };
+  }
+
+  let categories = core5Defaults[cleanSlug] || null;
+
+  // Custom niches: generate 4-6 smart categories via AI
+  if (!categories || categories.length === 0) {
+    const prompt = `You are a directory UX strategist for Kenyan businesses. Generate 4 to 6 clean, standard photo gallery category names for a "${displayName}" business (e.g. for a Bakery: ["Cakes & Pastries", "Baking & Kitchen", "Display & Counter", "Exterior & Storefront"]).
+
+RULES:
+1. Short, professional, human-readable labels (1 to 4 words each).
+2. Directly relevant to what customers want to see before visiting this type of business.
+3. Return ONLY a valid JSON array of strings: ["Category 1", "Category 2", "Category 3", "Category 4"]`;
+
+    try {
+      const text = await callAI(prompt, true);
+      const match = text.match(/\[[\s\S]*\]/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          categories = parsed.map(c => String(c).trim()).filter(Boolean).slice(0, 6);
+        }
+      }
+    } catch (e) {
+      console.warn('AI gallery category generation failed, using fallback:', e.message);
+    }
+  }
+
+  // Safe fallback if AI parse failed
+  if (!categories || categories.length === 0) {
+    categories = ['Products & Services', 'Interior & Facilities', 'Exterior & Location', 'Highlights'];
+  }
+
+  // Save to Firestore nicheFields/{nicheSlug} so it stays forever!
+  try {
+    if (doc.exists) {
+      await nicheRef.update({ galleryCategories: categories });
+    } else {
+      await nicheRef.set({ galleryCategories: categories }, { merge: true });
+    }
+  } catch (saveErr) {
+    console.warn('Could not persist galleryCategories to nicheFields:', saveErr.message);
+  }
+
+  return { categories: categories, fromCache: false };
+});
