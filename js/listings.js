@@ -70,17 +70,44 @@ function buildPendingDraftHtml(directorySlug, listing) {
   `;
 }
 
+function buildOwnerStoryReadOnlyHtml(listing) {
+  if (!listing) return '';
+  const cleaned = (listing.ownerStory || '').trim();
+  const raw = (listing.ownerStoryRaw || '').trim();
+  if (!cleaned && !raw) return '';
+
+  const cleanedAtText = listing.ownerStoryCleanedAt
+    ? new Date(listing.ownerStoryCleanedAt).toLocaleString('en-KE')
+    : 'Not yet cleaned';
+
+  const rawDetailsHtml = (raw && raw !== cleaned) ? `
+    <details style="margin-top:0.5rem; font-size:0.82rem; color:#475569;">
+      <summary style="cursor:pointer; font-weight:600;">View original raw text</summary>
+      <p style="margin:0.4rem 0 0 0; white-space:pre-wrap; background:white; padding:0.5rem; border-radius:6px; border:1px solid #e2e8f0;">${escapeListingHtml(raw)}</p>
+    </details>
+  ` : '';
+
+  return `
+    <div style="margin-top:1.25rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:1rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.4rem;">
+        <strong style="color:#0f172a;">📖 Owner Story (Read-Only E-E-A-T Context)</strong>
+        <span style="font-size:0.78rem; color:#64748b;">AI cleaned: ${escapeListingHtml(cleanedAtText)}</span>
+      </div>
+      <p style="margin:0; font-size:0.9rem; color:#334155; white-space:pre-wrap; line-height:1.5;">${escapeListingHtml(cleaned || raw)}</p>
+      ${rawDetailsHtml}
+    </div>
+  `;
+}
+
 // Show listing form for creating or editing a listing
 async function showListingForm(directorySlug, listingId) {
   const doc = await db.collection('directories').doc(directorySlug).get();
   const dirData = doc.data();
   const existingListing = listingId ? (dirData.listings || []).find(l => l.id === listingId || l.slug === listingId) : null;
   
-  // Store directory context for summary generation
   window._dirLocation = dirData.locationDisplay || '';
   window._dirNiche = dirData.nicheDisplay || '';
 
-  // Add to navigation history
   if (typeof navigateToView === 'function') {
     navigateToView('listing-detail', null);
   }
@@ -105,6 +132,7 @@ async function showListingForm(directorySlug, listingId) {
       </div>
     </div>
     ${buildPendingDraftHtml(directorySlug, existingListing)}
+    ${buildOwnerStoryReadOnlyHtml(existingListing)}
   ` : '';
 
   const content = document.getElementById('content');
@@ -198,7 +226,7 @@ async function showListingForm(directorySlug, listingId) {
         <textarea id="blogStandout">${escapeListingHtml(existingListing?.blogStandout || '')}</textarea>
       </div>
       <div class="form-group">
-        <label>Owner Story</label>
+        <label>Owner Story (Admin override)</label>
         <textarea id="blogOwnerStory">${escapeListingHtml(existingListing?.blogOwnerStory || '')}</textarea>
       </div>
       <button class="btn-primary" id="btnGenerateBlog" onclick="generateBlogForListing('${directorySlug}')" style="width:auto; margin-bottom:1rem;">✨ Generate Blog with AI</button>
@@ -222,7 +250,6 @@ async function showListingForm(directorySlug, listingId) {
     </div>
   `;
 
-  // Update back button
   if (typeof updateBackButtonVisibility === 'function') {
     updateBackButtonVisibility();
   }
@@ -233,10 +260,8 @@ async function showListingForm(directorySlug, listingId) {
   window._existingThumbnail = existingListing?.thumbnail || '';
   window._existingThumbnailStatus = existingListing?.thumbnailStatus || 'pending';
   window._existingListingId = existingListing?.id || '';
-  window._existingOwnerUid = existingListing?.ownerUid || null; // Preserve existing owner
-  window._existingCoOwnerUids = existingListing?.coOwnerUids || []; // Preserve existing co-owners
-  // FULL SNAPSHOT (V3.4): the save spreads this so trial/quota/lock and any
-  // future fields survive every Admin save.
+  window._existingOwnerUid = existingListing?.ownerUid || null;
+  window._existingCoOwnerUids = existingListing?.coOwnerUids || [];
   window._existingListing = existingListing ? JSON.parse(JSON.stringify(existingListing)) : null;
 }
 
@@ -320,6 +345,7 @@ async function generateSummary() {
     const phoneDisplay = document.getElementById('listingPhone').value.trim();
     const directions = document.getElementById('listingDirections').value.trim();
     const nicheSpecific = window._nicheForm ? window._nicheForm.getValues() : {};
+    const ownerStory = (window._existingListing && window._existingListing.ownerStory) || '';
     const location = window._dirLocation || '';
     const niche = window._dirNiche || 'business';
 
@@ -329,13 +355,11 @@ async function generateSummary() {
     );
 
     if (!name) {
-      console.warn('Business name required for summary');
       if (btn) { btn.disabled = false; btn.textContent = '✨ Generate Summary'; }
       return;
     }
 
-    if (nicheValues.length === 0 && !directions && !phoneDisplay) {
-      console.warn('Need niche details, directions, or phone for summary');
+    if (nicheValues.length === 0 && !directions && !phoneDisplay && !ownerStory) {
       if (btn) { btn.disabled = false; btn.textContent = 'Fill more details first'; }
       return;
     }
@@ -346,6 +370,7 @@ async function generateSummary() {
       location: location,
       phoneDisplay: phoneDisplay,
       directions: directions,
+      ownerStory: ownerStory,
       nicheSpecific: nicheSpecific
     };
 
@@ -371,7 +396,8 @@ async function generateBlogForListing(directorySlug) {
     const nicheSpecific = window._nicheForm ? window._nicheForm.getValues() : {};
     const keyword = document.getElementById('blogKeyword').value.trim();
     const standout = document.getElementById('blogStandout').value.trim();
-    const ownerStory = document.getElementById('blogOwnerStory').value.trim();
+    const adminStory = document.getElementById('blogOwnerStory').value.trim();
+    const ownerStory = adminStory || (window._existingListing && window._existingListing.ownerStory) || '';
     const location = window._dirLocation || '';
     const niche = window._dirNiche || 'business';
 
@@ -410,6 +436,7 @@ async function generateFAQsForListing(directorySlug) {
     const phoneDisplay = document.getElementById('listingPhone').value.trim();
     const directions = document.getElementById('listingDirections').value.trim();
     const nicheSpecific = window._nicheForm ? window._nicheForm.getValues() : {};
+    const ownerStory = (window._existingListing && window._existingListing.ownerStory) || '';
     const blogTitle = document.getElementById('blogTitle').value.trim();
     const blogExcerpt = document.getElementById('blogExcerpt').value.trim();
     const blogBody = document.getElementById('blogBody').value.trim();
@@ -423,7 +450,7 @@ async function generateFAQsForListing(directorySlug) {
 
     const listingData = {
       name: name, summary: summary, phoneDisplay: phoneDisplay,
-      directions: directions, nicheSpecific: nicheSpecific,
+      directions: directions, nicheSpecific: nicheSpecific, ownerStory: ownerStory,
       blog: { title: blogTitle || '', excerpt: blogExcerpt || '', body: blogBody || '' },
       location: location, niche: niche, directorySlug: directorySlug
     };
@@ -516,28 +543,24 @@ async function saveListing(directorySlug, listingId) {
     const blogStandout = document.getElementById('blogStandout').value.trim();
     const blogOwnerStory = document.getElementById('blogOwnerStory').value.trim();
 
-    if (!name) { console.warn('Business name required'); if (btn) { btn.disabled = false; btn.textContent = 'Save Listing'; } return; }
+    if (!name) { if (btn) { btn.disabled = false; btn.textContent = 'Save Listing'; } return; }
 
     const id = listingId || Date.now().toString();
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     const now = new Date().toISOString();
     const existingThumbnail = window._existingThumbnail || '';
 
-    // Get existing owner data (to preserve it if editing an already-claimed listing)
     const existingOwnerUid = window._existingOwnerUid || null;
     const existingCoOwnerUids = window._existingCoOwnerUids || [];
 
-    // PRESERVATION (V3.4): start from a deep copy of the stored listing so
-    // trial dates, actionsLocked, actionsUnlockedUntil, paymentHistory, draft,
-    // AI quota fields, and any future fields survive the save.
     const base = window._existingListing ? JSON.parse(JSON.stringify(window._existingListing)) : {};
 
     const listingData = Object.assign({}, base, {
       id: id, name: name, slug: slug, verified: verified,
       annualPriceKES: annualPriceKES,
       directoryPosition: directoryPosition,
-      ownerUid: existingOwnerUid, // Preserve existing, or null if new
-      coOwnerUids: existingCoOwnerUids, // Preserve existing, or [] if new
+      ownerUid: existingOwnerUid,
+      coOwnerUids: existingCoOwnerUids,
       summary: summary, thumbnail: existingThumbnail, thumbnailAlt: photoAlt, thumbnailStatus: 'ready',
       phone: phone, phoneDisplay: phoneDisplay, whatsapp: whatsapp, whatsappMessage: whatsappMessage,
       directions: directions, coordinates: { lat: lat, lng: lng }, faqs: [],
@@ -600,16 +623,13 @@ async function saveListing(directorySlug, listingId) {
       transaction.update(docRef, { listings: listings, lastEditedAt: now });
     });
 
-    // 🧠 REBUILD SEMANTIC INDEX AFTER SAVING LISTING
     try {
       const indexFn = functions.httpsCallable('rebuildSemanticIndex');
       await indexFn();
-      console.log('✅ Semantic index updated after listing save');
     } catch (e) {
       console.error('Index rebuild failed:', e);
     }
 
-    // Go back to directory edit view after saving
     editDirectory(directorySlug);
   } catch (error) {
     console.error('Save failed:', error);
@@ -629,11 +649,9 @@ function deleteListing(directorySlug, listingId) {
     }
     transaction.update(docRef, { listings: listings, lastEditedAt: new Date().toISOString() });
   }).then(async () => {
-    // 🧠 REBUILD SEMANTIC INDEX AFTER DELETING LISTING
     try {
-      const indexFn = functions.httpsCallable('rebuildSemanticIndex');
+      const indexFn = functions.https.callable('rebuildSemanticIndex');
       await indexFn();
-      console.log('✅ Semantic index updated after listing delete');
     } catch (e) {
       console.error('Index rebuild failed:', e);
     }
