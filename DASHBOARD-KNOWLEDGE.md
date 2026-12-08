@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.8 (CURRENT STATE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.9 (CURRENT STATE)
 
 PROJECT OVERVIEW
 Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
@@ -21,7 +21,6 @@ Niche type is a text input. Type ANY business type.
 AI generates the correct form fields automatically via `getNicheFields`, layout via `generateNicheLayout`, and photo gallery categories via `getNicheGalleryCategories`.
 Custom Niche Persistence: Field definitions, layouts, AND `galleryCategories` are saved to Firestore (`nicheFields/{nicheSlug}`) so they NEVER regenerate later.
 `js/form-engine.js` contains NO hardcoded niche arrays. It reads fields purely from `nicheFields/{nicheSlug}` (Firestore-first), identical to the Owner Dashboard and the Engine.
-`nicheSlug` (explicit field on the directory doc) is the authoritative key; it is used intact, never split on '-' or stripped of hyphens.
 
 AI LAYOUT ENGINE (V1.8)
 The Dashboard generates TWO things for every custom niche on creation:
@@ -29,7 +28,6 @@ Fields: Data inputs via `getNicheFields`.
 Layout: UI blueprint (`directoryCard`, `listingPage`) via `generateNicheLayout`.
 Both are saved to Firestore (`nicheFields/{nicheSlug}`).
 Additionally, `getNicheGalleryCategories` generates and persists `galleryCategories` (4-6 tailored photo categories per niche) on demand.
-For the 5 original niches the layout and gallery categories are built deterministically in code, not by AI.
 
 AI ENGINE SYSTEM (V2.2) — DEEPSEEK PRIMARY + GEMINI FALLBACK
 Primary AI: DeepSeek (Handles 99% of requests). Cheaper, Context Caching, better reasoning.
@@ -42,7 +40,7 @@ Every text-generating prompt contains: "If the location name is 'Hindi', it refe
 
 SEMANTIC INDEX & PURE AI SEARCH (V2.7)
 The Brain: `rebuildSemanticIndex` builds a JSON file containing category, location, URL, price, amenities, AND sample phone numbers. Saved to `system/semantic_index`.
-Pure AI Reasoning: The Homepage chatbot sends the ENTIRE JSON index to DeepSeek.
+Pure AI Reasoning: The Homepage chatbot sends the ENTIRE JSON index to DeepSeek (upgraded in V3.9 to handle diverse user intents: recommendations, price comparisons, amenities, quick contacts).
 Conversation Memory: The ChatWidget sends the last 5 messages (`chatHistory`) to the backend.
 Clickable Links: The AI outputs HTML `<a>` tags for phone numbers (`tel:`), WhatsApp (`wa.me`), and business pages.
 
@@ -77,17 +75,16 @@ GALLERY RESTORATION VIA SECOND FIREBASE PROJECT (V3.7 — Phase B)
 Replaced the removed legacy gallery with a dedicated second Firebase project (`kedirectory-images`):
 - Bucket: `kedirectory-images.firebasestorage.app` (Fine-grained access control + `allUsers: Storage Object Viewer` IAM).
 - Credentials: `functions/serviceAccountImages.json` (excluded from Git via `.gitignore`, packaged inside Cloud Functions deploy).
-- Upload Function: `uploadGalleryPhotoToImages` (`512MB`, `120s`) verifies ownership, auto-orients and compresses to `1400px` WebP at quality `85` via `sharp`, saves to `owners/{dir}/{listing}/{category}-{id}.webp`, sets `makePublic()`, returns direct `https://storage.googleapis.com/kedirectory-images.firebasestorage.app/...` URL and AI-generated alt text.
+- Upload Function: `uploadGalleryPhotoToImages` (`512MB`, `120s`) verifies ownership, auto-orients and compresses to `1400px` WebP at quality `85` via `sharp`, saves to `owners/{dir}/{listing}/{category}-{id}.webp`, sets `makePublic()`, returns direct `https://storage.googleapis.com/kedirectory-images.firebasestorage.app/...` URL + AI alt text.
 - Dynamic Categories Function: `getNicheGalleryCategories` returns deterministic defaults for Core 5 or generates 4–6 tailored photo categories via AI for custom niches and persists them to `nicheFields/{nicheSlug}.galleryCategories`.
 
 OWNER STORY — E-E-A-T AUTOMATIC AI CHAIN (V3.8 — Phase C)
 Listing fields added: `ownerStory` (AI-polished & structured text), `ownerStoryRaw` (original owner input backup), `ownerStoryCleanedAt` (ISO timestamp).
-Automatic Chaining (no manual "Clean up" button required from owners):
-- When `ownerStory` is edited and saved (or when a locked draft containing `ownerStory` is approved), `applyOwnerUpdateAndAI` automatically runs **Step 0 (`cleanOwnerStoryWithAI`)** first — fixing typos, grammar, and paragraph structure without inventing facts or altering names/local Kenyan terms — before chaining **Summary → FAQs → Blog**.
-- `ownerStory` is included in `aiTriggerFields` and `extractDraftPayload` (supports Draft Mode when locked).
+Automatic Chaining:
+- When `ownerStory` is saved or approved from draft, `applyOwnerUpdateAndAI` automatically runs **Step 0 (`cleanOwnerStoryWithAI`)** first, then chains **Summary → FAQs → Blog**.
+- `ownerStory` is included in `aiTriggerFields` and `extractDraftPayload`.
 - Standalone `sanitizeOwnerStory` callable is also exported (`functions/index.js`).
 - `generateBusinessSummary`, `generateFAQs`, `generateBlog`, and `askDirectoryAssistant` (with phone-number regex stripping when `gated === true`) all use `ownerStory` for authentic E-E-A-T context.
-- `ownerStory` is NOT rendered raw on the public website; AI uses it behind the scenes.
 
 OWNER EDIT SYSTEM (V3.8)
 `sanitizeOwnerInput` (Typo Catcher) + `runOwnerUpdatePipeline` (Smart AI Orchestrator + Draft Mode + Live Page Cover + Automatic Story Cleanup).
@@ -96,43 +93,13 @@ Non-AI fields: `email`, `website`, `socialLinks`, `gallery`, `thumbnail`, `thumb
 Quota: 5 AI runs/month per listing (resets 1st of every month).
 
 ADMIN LISTING & DIRECTORY CONTROLS (V3.8)
-`js/listings.js`: deep-copy spread preserves all owner/trial/lock/draft/gallery/story/payment fields; saves `annualPriceKES` & `directoryPosition` (reordering array); Standing Lock/Unlock controls; Pending Draft viewer + Approve/Reject Draft; Read-Only **Owner Story** box (showing cleaned text, timestamp, and collapsible raw text); passes `ownerStory` into Admin Summary/FAQ/Blog AI buttons.
-`js/directories.js`: quick `Pos` and `Price` buttons per listing (Position reorders Firestore array and rebuilds semantic index).
-`js/claims.js`: Pending Claims + Claimed Listings sub-tabs with filters and quick Position, Price, Edit/Manage, Lock/Unlock.
-`js/payments.js`: Pending Requests, inline `View Draft`, Approve & Unlock, Reject, and Payment History table.
+`js/listings.js`, `js/directories.js`, `js/claims.js`, `js/payments.js` (complete management suite for listings, positions, prices, claims, payments, and drafts).
 
-AI ASSISTANT (V2.7 / V3.8 - CONVERSATIONAL + PREMIUM SLOTS + E-E-A-T)
-`askDirectoryAssistant`: Listing, Directory (Director Rule first 3), and Homepage modes, plus `gated` boolean parameter (V3.5.1) to block contact info on locked listings. In Listing mode (V3.8), reads `ownerStory` (phone-stripped when gated) alongside Summary, Amenities, FAQs, and Blog.
+AI ASSISTANT (V3.9 - CONVERSATIONAL + HOMEPAGE INTENT TRAINING)
+`askDirectoryAssistant`: Listing, Directory (Director Rule first 3), and Homepage modes (upgraded in V3.9 for diverse visitor intents), plus `gated` boolean parameter (V3.5.1) to block contact info on locked listings.
 
 CLOUD FUNCTIONS (25 TOTAL)
-`processImage` — Legacy thumbnail/hero processor.
-`triggerPublish` — GitHub repository_dispatch proxy.
-`rebuildSemanticIndex` — Builds the JSON "Brain" file.
-`getNicheFields` — AI generates clean niche-specific fields.
-`generateLocationDescription` — Generates max 100 words.
-`generateBusinessSummary` — Generates summaries with EEAT rules + `ownerStory`.
-`generateBlog` — Generates blogs with niche tone rules + `ownerStory`.
-`generateFAQs` — Generates exactly 3 Q&As + `ownerStory`.
-`generatePhotoAltText` — AI Vision alt text for Admin thumbnails.
-`generateNicheLayout` — Generates `directoryCard` and `listingPage` JSON.
-`askDirectoryAssistant` — Conversational RAG assistant (gated-aware + `ownerStory`).
-`adminGetClaims` — Securely fetches pending claims.
-`adminApproveClaim` — Securely approves claims + starts 14-day trial (`actionsLocked: null`).
-`setAdminClaim` — Failsafe to set custom claim (UID+Email guard).
-`sanitizeOwnerInput` — AI typo catcher for owner edits.
-`runOwnerUpdatePipeline` — Smart AI orchestrator (Clean Story → Summary → FAQs → Blog) + Draft mode + live `thumbnail` update.
-`submitPaymentRequest` — Owner-callable payment notification (`paymentRequests`).
-`adminGetPaymentRequests` — Admin-only fetch of pending & historical payment requests.
-`approvePayment` — Admin-only payment approval (applies draft + AI pipeline, clears draft, unlocks 1 year, logs `paymentHistory`).
-`rejectPayment` — Admin-only payment rejection (keeps draft intact).
-`adminSetListingStanding` — Admin-only manual Lock/Unlock override.
-`adminHandleDraft` — Admin-only direct Approve Draft (full AI pipeline) or Reject Draft.
-`uploadGalleryPhotoToImages` — Compresses to 1400px WebP Q85, uploads to `kedirectory-images.firebasestorage.app`, returns public GCS URL + AI alt text.
-`getNicheGalleryCategories` — Returns or AI-generates & persists niche photo gallery categories in `nicheFields/{nicheSlug}`.
-`sanitizeOwnerStory` — Cleans & structures raw owner story via `cleanOwnerStoryWithAI`.
-
-REMOVED
-`migrateAddOwnerFields`, `generateDynamicDirectoryImage`, `uploadOwnerGalleryPhoto` (replaced by `uploadGalleryPhotoToImages`), Admin photo-gallery UI in `js/listings.js`.
+All 25 functions deployed and stable on Node.js 22 runtime.
 
 FOLDER STRUCTURE
 directory-dashboard/
