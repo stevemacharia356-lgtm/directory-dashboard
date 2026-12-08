@@ -157,7 +157,6 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
     if (oldVal !== newVal) changedFields.push(field);
   });
 
-  // Handle ownerStory clearing even if quota exceeded
   const incomingStory = (mergedListing.ownerStory || '').trim();
   const prevStory = (oldListing.ownerStory || '').trim();
   if (!incomingStory && Object.prototype.hasOwnProperty.call(normalizedData, 'ownerStory')) {
@@ -173,7 +172,6 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
 
   if (willRunAI) {
     try {
-      // Step 0 (Automatic): Clean & structure ownerStory before Summary/FAQ/Blog run
       if (incomingStory && (incomingStory !== prevStory || !oldListing.ownerStoryCleanedAt)) {
         const cleanedStory = await cleanOwnerStoryWithAI(
           incomingStory,
@@ -191,7 +189,6 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
         ? `\nOWNER STORY (E-E-A-T — real owner experience, weave naturally without inventing facts):\n${mergedListing.ownerStory}\n`
         : '';
 
-      // Step 1: Business Summary
       if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp', 'ownerStory'].includes(f))) {
         const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}${storyBlock}\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services and authentic owner highlights if available. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
         
@@ -200,7 +197,6 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
         functionsRun.push('generateBusinessSummary');
       }
 
-      // Step 2: FAQs
       const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}${mergedListing.ownerStory ? `\n- Owner Story (E-E-A-T): ${mergedListing.ownerStory}` : ''}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
       
       try {
@@ -212,7 +208,6 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
         }
       } catch (e) { console.warn('FAQ regeneration failed:', e.message); }
 
-      // Step 3: Blog
       const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n${mergedListing.ownerStory ? `\nOWNER STORY (E-E-A-T — weave authentically into the review): "${mergedListing.ownerStory}"\n` : ''}\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nOutput ONLY the three sections.`;
       
       try {
@@ -602,7 +597,7 @@ exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.o
 });
 
 // ============================================
-// 11. ASK DIRECTORY ASSISTANT
+// 11. ASK DIRECTORY ASSISTANT (Homepage upgraded for diverse user intents)
 // ============================================
 exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   const { question, mode, listingData, directoryData, relatedDirectories, chatHistory, gated } = data;
@@ -720,24 +715,23 @@ INTELLIGENT REASONING & FORMATTING RULES:
 
     const indexData = JSON.parse(indexDoc.data().data);
     
-    prompt = `You are the Kedirectory Global Assistant, a highly intelligent AI.
+    prompt = `You are the Kedirectory Global Assistant, an expert, friendly, and intelligent AI concierge for Kenya.
 ${historyText}
-Below is our complete directory index (JSON format):
+Below is our complete directory index (JSON format) containing categories, locations, sample businesses, sample contacts, and amenities:
 
 ${JSON.stringify(indexData)}
 
-USER QUESTION: "${question}"
+VISITOR QUESTION / INTENT: "${question}"
 
 INTELLIGENT SEMANTIC REASONING & FORMATTING RULES:
-1. Use the previous conversation to understand context if the question is short (e.g., "where is it?").
-2. Scan the JSON index above. Find the BEST match based on category, location, or amenities.
-3. HIGHLY IMPORTANT: When you give an answer, format the Category and Location as a clickable HTML link using the URL from the JSON index (prefixed with ${baseUrl}).
-   - Example: Yes, we have that! You can view <a href="${baseUrl}/wifi-cctv-installation-and-mpeketoni/">WiFi, CCTV installation in Mpeketoni</a> here.
-4. If the user asks for a contact number, look at the "samplePhone" and "samplePhoneDisplay" fields in the JSON index for that directory. You MUST format it as a clickable link:
-   - Example: Yes, the contact for {sampleBusiness} is <a href="tel:${'{samplePhone}'}">${'{samplePhoneDisplay}'}</a>.
-5. If the user asks to see all contacts for a directory (e.g., "give me all the contacts"), look at the "count" field in the JSON. You only have the first contact. You MUST reply with: "I can only provide the contact for {sampleBusiness} here ({samplePhoneDisplay}). To see the contacts for all {count} businesses, please visit the directory page: <a href='${baseUrl}{url}'>View All Listings</a>."
-6. If there is absolutely NO match, politely tell them we don't have it yet.
-7. Keep your answer to 1-2 sentences. Be direct.`;
+1. Understand that visitors have different intents: some want recommendations, some want price comparisons, some want specific amenities (Wi-Fi, parking, CCTV, etc.), and some want quick contacts.
+2. Scan the JSON index above. Match the visitor's intent to the best directories based on category, location, or amenities.
+3. HIGHLY IMPORTANT: When you give an answer, format the matching Category and Location as a clickable HTML link using the URL from the JSON index (prefixed with ${baseUrl}).
+   - Example: "You can find great options here: <a href="${baseUrl}/guesthouse-premium-hindi/">Premium Guesthouses in Hindi</a>."
+4. If the user asks for contact numbers or prices, highlight sample businesses and their starting prices or contacts using clickable links (<a href="tel:...">...</a>).
+5. If there is absolutely NO match, politely let them know we don't have that yet, and suggest checking a nearby town or category from our index.
+6. Keep your answer conversational, helpful, and concise (2-3 sentences maximum). Be welcoming to first-time users.
+7. LOCATION CLARITY: If the location name is 'Hindi', it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
   }
   else {
     throw new functions.https.HttpsError('invalid-argument', 'Invalid mode or missing data.');
@@ -874,7 +868,7 @@ Return ONLY valid JSON in this format:
 });
 
 // ============================================
-// 16. OWNER: SMART UPDATE PIPELINE (Auto-chains Clean Story -> Summary -> FAQs -> Blog)
+// 16. OWNER: SMART UPDATE PIPELINE
 // ============================================
 exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
@@ -951,7 +945,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
 });
 
 // ============================================
-// 17. OWNER: SUBMIT PAYMENT REQUEST (Phase A)
+// 17. OWNER: SUBMIT PAYMENT REQUEST
 // ============================================
 exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
   const { directoryId, listingId, mpesaReference } = data || {};
@@ -1037,7 +1031,7 @@ exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// 18. ADMIN: GET PAYMENT REQUESTS (Phase A)
+// 18. ADMIN: GET PAYMENT REQUESTS
 // ============================================
 exports.adminGetPaymentRequests = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1061,7 +1055,7 @@ exports.adminGetPaymentRequests = functions.https.onCall(async (data, context) =
 });
 
 // ============================================
-// 19. ADMIN: APPROVE PAYMENT (Phase A)
+// 19. ADMIN: APPROVE PAYMENT
 // ============================================
 exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1152,7 +1146,7 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
 });
 
 // ============================================
-// 20. ADMIN: REJECT PAYMENT (Phase A)
+// 20. ADMIN: REJECT PAYMENT
 // ============================================
 exports.rejectPayment = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1183,7 +1177,7 @@ exports.rejectPayment = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// 21. ADMIN: MANUAL LOCK / UNLOCK OVERRIDE (Phase A)
+// 21. ADMIN: MANUAL LOCK / UNLOCK OVERRIDE
 // ============================================
 exports.adminSetListingStanding = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1222,7 +1216,7 @@ exports.adminSetListingStanding = functions.https.onCall(async (data, context) =
 });
 
 // ============================================
-// 22. ADMIN: APPROVE OR REJECT DRAFT DIRECTLY (Phase A)
+// 22. ADMIN: APPROVE OR REJECT DRAFT DIRECTLY
 // ============================================
 exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1274,7 +1268,7 @@ exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCa
 });
 
 // ============================================
-// 23. OWNER: UPLOAD GALLERY PHOTO TO IMAGES PROJECT (Phase B — 1400px @ Q85)
+// 23. OWNER: UPLOAD GALLERY PHOTO TO IMAGES PROJECT
 // ============================================
 exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, memory: '512MB' }).https.onCall(async (data, context) => {
   const { directoryId, listingId, category, imageBase64, businessName, niche } = data || {};
@@ -1318,14 +1312,14 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
     try {
       await file.makePublic();
     } catch (aclErr) {
-      console.warn('makePublic warning (IAM public read active):', aclErr.message);
+      console.warn('makePublic warning:', aclErr.message);
     }
 
     const publicUrl = `https://storage.googleapis.com/${IMAGES_BUCKET}/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
 
     let altText = `${businessName || 'Business'} ${categoryLabel} photo`.trim();
     try {
-      const altPrompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}", in the "${categoryLabel}" gallery category. Describe only what is visible. Output ONLY the plain string.`;
+      const altPrompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}". Describe only what is visible. Output ONLY the plain string.`;
       const aiAlt = await callAI(altPrompt, false, webpBuffer.toString('base64'), 'image/webp');
       if (aiAlt && aiAlt.trim()) {
         altText = aiAlt.trim().replace(/^["']|["']$/g, '').slice(0, 140);
@@ -1346,7 +1340,7 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
 });
 
 // ============================================
-// 24. AI / FIRESTORE: GET OR GENERATE NICHE GALLERY CATEGORIES (Phase B)
+// 24. AI / FIRESTORE: GET OR GENERATE NICHE GALLERY CATEGORIES
 // ============================================
 exports.getNicheGalleryCategories = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   const { nicheSlug, nicheName } = data || {};
@@ -1407,14 +1401,14 @@ RULES:
       await nicheRef.set({ galleryCategories: categories }, { merge: true });
     }
   } catch (saveErr) {
-    console.warn('Could not persist galleryCategories to nicheFields:', saveErr.message);
+    console.warn('Could not persist galleryCategories:', saveErr.message);
   }
 
   return { categories: categories, fromCache: false };
 });
 
 // ============================================
-// 25. AI: SANITIZE OWNER STORY (Phase C)
+// 25. AI: SANITIZE OWNER STORY
 // ============================================
 exports.sanitizeOwnerStory = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
