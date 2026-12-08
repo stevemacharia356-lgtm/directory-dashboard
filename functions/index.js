@@ -471,7 +471,7 @@ exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 })
 exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
-  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
   try {
     const text = await callAI(prompt);
@@ -1224,7 +1224,7 @@ exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCa
 });
 
 // ============================================
-// 23. OWNER: UPLOAD GALLERY PHOTO TO IMAGES PROJECT (Phase B)
+// 23. OWNER: UPLOAD GALLERY PHOTO TO IMAGES PROJECT (Phase B — 1400px @ Q85)
 // ============================================
 exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, memory: '512MB' }).https.onCall(async (data, context) => {
   const { directoryId, listingId, category, imageBase64, businessName, niche } = data || {};
@@ -1248,11 +1248,11 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
   const objectPath = `owners/${safeDir}/${safeListing}/${safeCat}-${uniqueId}.webp`;
 
   try {
-    // Auto-rotate per EXIF orientation, resize max 800px wide, encode WebP
+    // Sharp high-res: auto-rotate per EXIF, max 1400px wide, high-quality 85 WebP
     const webpBuffer = await sharp(inputBuffer)
       .rotate()
-      .resize({ width: 800, withoutEnlargement: true })
-      .webp({ quality: 80 })
+      .resize({ width: 1400, withoutEnlargement: true })
+      .webp({ quality: 85 })
       .toBuffer();
 
     const bucket = getImagesBucket();
