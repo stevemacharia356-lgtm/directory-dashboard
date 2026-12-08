@@ -585,7 +585,6 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
     let blogContent = listingData.blog ? (listingData.blog.title + '\n' + listingData.blog.body) : '';
     let faqContent = listingData.faqs && listingData.faqs.length > 0 ? listingData.faqs.map(f => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '';
 
-    // Strip phone numbers from blog/faqs text when gated
     if (isGated) {
       const phoneRegex = /(\+?254|0)?[17]\d{8}/g;
       blogContent = blogContent.replace(phoneRegex, '[contact hidden]');
@@ -740,8 +739,6 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
           verified: true,
           trialStartedAt: now.toISOString(),
           trialEndsAt: trialEnd.toISOString(),
-          // null defers to trialEndsAt in [slug].astro and isListingLocked(),
-          // so the listing opens for 14 days and auto-locks on Day 15.
           actionsLocked: null,
           aiUpdateCount: 0,
           aiUpdateResetAt: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString()
@@ -821,7 +818,7 @@ Return ONLY valid JSON in this format:
 });
 
 // ============================================
-// 16. OWNER: SMART UPDATE PIPELINE
+// 16. OWNER: SMART UPDATE PIPELINE (Page Photo updates live even if locked)
 // ============================================
 exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
@@ -843,22 +840,27 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
   const oldListing = listings[listingIndex];
   const now = new Date();
 
-  // PHASE A/B: If locked, save changes (including gallery) to listing.draft without touching live fields or spending AI quota
+  // If locked: save draft fields into listing.draft, BUT let page thumbnail update LIVE so the page always looks fresh!
   if (isListingLocked(oldListing, now)) {
     const existingDraft = oldListing.draft || {};
     const draftFields = extractDraftPayload(newData);
     const editCount = (existingDraft.editCount || 0) + 1;
 
-    listings[listingIndex] = {
+    // Apply thumbnail updates live if provided by owner
+    const updatedLiveListing = {
       ...oldListing,
+      ...(newData.thumbnail !== undefined ? { thumbnail: newData.thumbnail, thumbnailStatus: 'ready' } : {}),
+      ...(newData.thumbnailAlt !== undefined ? { thumbnailAlt: newData.thumbnailAlt } : {}),
       draft: {
         ...existingDraft,
         ...draftFields,
         editedAt: now.toISOString(),
         editCount: editCount
-      }
+      },
+      lastEditedAt: now.toISOString()
     };
 
+    listings[listingIndex] = updatedLiveListing;
     await dirRef.update({ listings: listings });
 
     return {
@@ -870,7 +872,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
       changedFields: [],
       functionsRun: [],
       aiUpdateCount: oldListing.aiUpdateCount || 0,
-      message: 'Your listing is currently locked. Changes were saved as a draft and will go live once payment is approved.'
+      message: 'Your listing is currently locked. Details were saved as a draft (main business photo updated live) and will publish fully once payment is approved.'
     };
   }
 
@@ -914,7 +916,6 @@ exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
   const amountKES = Number(listing.annualPriceKES) > 0 ? Number(listing.annualPriceKES) : 5000;
   const nowIso = new Date().toISOString();
 
-  // Check for an existing pending request for this listing (single-field query avoids composite index)
   const existingSnap = await admin.firestore()
     .collection('paymentRequests')
     .where('directoryId', '==', directoryId)
@@ -1046,7 +1047,6 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
   let functionsRun = [];
   let quotaExceeded = false;
 
-  // Apply draft through the full live update + AI pipeline if present
   if (oldListing.draft && typeof oldListing.draft === 'object') {
     const { editedAt, editCount, ...draftFields } = oldListing.draft;
     const pipelineResult = await applyOwnerUpdateAndAI(oldListing, draftFields, dirData, now);
@@ -1126,7 +1126,6 @@ exports.rejectPayment = functions.https.onCall(async (data, context) => {
     rejectionReason: (rejectionReason || '').toString().trim()
   });
 
-  // Note: listing.draft is intentionally preserved so the owner does not lose work.
   return { success: true };
 });
 
@@ -1156,7 +1155,6 @@ exports.adminSetListingStanding = functions.https.onCall(async (data, context) =
     lastEditedAt: now.toISOString()
   };
 
-  // If manually unlocking and an old unlock expiry date is already in the past, clear it
   if (locked === false && updatedListing.actionsUnlockedUntil) {
     const unlockMs = new Date(updatedListing.actionsUnlockedUntil).getTime();
     if (!Number.isFinite(unlockMs) || now.getTime() > unlockMs) {
@@ -1205,7 +1203,6 @@ exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCa
     return { success: true, action: 'rejected' };
   }
 
-  // Approve: send draft through full live update + AI pipeline
   const { editedAt, editCount, ...draftFields } = oldListing.draft;
   const pipelineResult = await applyOwnerUpdateAndAI(oldListing, draftFields, dirData, now);
   const updatedListing = pipelineResult.updatedListing;
@@ -1248,7 +1245,6 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
   const objectPath = `owners/${safeDir}/${safeListing}/${safeCat}-${uniqueId}.webp`;
 
   try {
-    // Sharp high-res: auto-rotate per EXIF, max 1400px wide, high-quality 85 WebP
     const webpBuffer = await sharp(inputBuffer)
       .rotate()
       .resize({ width: 1400, withoutEnlargement: true })
@@ -1274,7 +1270,6 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
 
     const publicUrl = `https://storage.googleapis.com/${IMAGES_BUCKET}/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
 
-    // Generate concise AI alt text (with clean fallback if vision AI is unavailable)
     let altText = `${businessName || 'Business'} ${categoryLabel} photo`.trim();
     try {
       const altPrompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}", in the "${categoryLabel}" gallery category. Describe only what is visible. Output ONLY the plain string.`;
@@ -1309,7 +1304,6 @@ exports.getNicheGalleryCategories = functions.runWith({ timeoutSeconds: 120 }).h
   const cleanSlug = String(nicheSlug).toLowerCase().trim();
   const displayName = String(nicheName || nicheSlug).trim();
 
-  // Core 5 deterministic categories (instant, consistent, 0 AI cost)
   const core5Defaults = {
     guesthouse: ['Bedrooms', 'Bathrooms', 'Exterior & Grounds', 'Dining & Lounge', 'Amenities'],
     hotel: ['Rooms & Suites', 'Dining & Restaurant', 'Exterior & Grounds', 'Conference & Facilities', 'Amenities'],
@@ -1321,14 +1315,12 @@ exports.getNicheGalleryCategories = functions.runWith({ timeoutSeconds: 120 }).h
   const nicheRef = admin.firestore().collection('nicheFields').doc(cleanSlug);
   const doc = await nicheRef.get();
 
-  // If already saved in Firestore, return immediately (stays forever)
   if (doc.exists && Array.isArray(doc.data().galleryCategories) && doc.data().galleryCategories.length > 0) {
     return { categories: doc.data().galleryCategories, fromCache: true };
   }
 
   let categories = core5Defaults[cleanSlug] || null;
 
-  // Custom niches: generate 4-6 smart categories via AI
   if (!categories || categories.length === 0) {
     const prompt = `You are a directory UX strategist for Kenyan businesses. Generate 4 to 6 clean, standard photo gallery category names for a "${displayName}" business (e.g. for a Bakery: ["Cakes & Pastries", "Baking & Kitchen", "Display & Counter", "Exterior & Storefront"]).
 
@@ -1351,12 +1343,10 @@ RULES:
     }
   }
 
-  // Safe fallback if AI parse failed
   if (!categories || categories.length === 0) {
     categories = ['Products & Services', 'Interior & Facilities', 'Exterior & Location', 'Highlights'];
   }
 
-  // Save to Firestore nicheFields/{nicheSlug} so it stays forever!
   try {
     if (doc.exists) {
       await nicheRef.update({ galleryCategories: categories });
