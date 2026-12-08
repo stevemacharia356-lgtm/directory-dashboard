@@ -59,7 +59,7 @@ async function verifyListingOwnership(context, listingId, directoryId) {
 }
 
 // ============================================
-// PHASE A HELPERS (LOCKING, DRAFT & PIPELINE)
+// PHASE A/B/C HELPERS (LOCKING, DRAFT & AI CHAIN)
 // ============================================
 function isListingLocked(listing, now = new Date()) {
   if (!listing || listing.verified !== true) return false;
@@ -76,7 +76,6 @@ function isListingLocked(listing, now = new Date()) {
     return false;
   }
 
-  // rawLock is null or undefined -> trial date decides
   if (listing.trialEndsAt) {
     const trialEndMs = new Date(listing.trialEndsAt).getTime();
     if (Number.isFinite(trialEndMs) && nowMs > trialEndMs) return true;
@@ -89,7 +88,7 @@ function extractDraftPayload(newData) {
   const allowedKeys = [
     'name', 'phone', 'phoneDisplay', 'whatsapp', 'email', 'website',
     'summary', 'directions', 'hours', 'coordinates', 'socialLinks', 'nicheSpecific',
-    'gallery'
+    'gallery', 'ownerStory'
   ];
   const draftFields = {};
   allowedKeys.forEach(key => {
@@ -103,6 +102,35 @@ function extractDraftPayload(newData) {
   return draftFields;
 }
 
+async function cleanOwnerStoryWithAI(rawStory, businessName, nicheDisplay, locationDisplay) {
+  const trimmed = String(rawStory || '').trim();
+  if (!trimmed) return '';
+
+  const prompt = `You are a careful editor preparing a business owner's real story for "${businessName || 'this business'}" (${nicheDisplay || 'local business'} in ${locationDisplay || 'Kenya'}).
+
+RAW OWNER TEXT:
+"""
+${trimmed}
+"""
+
+RULES:
+1. Fix typos, spelling mistakes, capitalization, punctuation, and grammar.
+2. Organize the text into clear, well-structured paragraphs that read naturally.
+3. DO NOT invent any facts, services, prices, years, awards, or details that are not in the raw text.
+4. Keep ALL real names, dates, numbers, Kenyan terms (e.g. M-Pesa, matatu, choma, boda boda), and local place names intact.
+5. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.
+6. Output ONLY the cleaned, structured story text — no intro, no quotes, no markdown headings.`;
+
+  try {
+    const cleaned = await callAI(prompt, false);
+    const out = (cleaned || '').trim();
+    return out || trimmed;
+  } catch (err) {
+    console.warn('Owner story cleanup AI fallback to raw:', err.message);
+    return trimmed;
+  }
+}
+
 async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Date()) {
   let aiUpdateCount = oldListing.aiUpdateCount || 0;
   let aiUpdateResetAt = oldListing.aiUpdateResetAt ? new Date(oldListing.aiUpdateResetAt) : null;
@@ -114,17 +142,14 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
 
   const quotaExceeded = aiUpdateCount >= 5;
 
-  // Keep phoneDisplay in sync when owner edits phone without passing phoneDisplay
   const normalizedData = { ...newData };
   if (normalizedData.phone !== undefined && normalizedData.phoneDisplay === undefined) {
     normalizedData.phoneDisplay = normalizedData.phone;
   }
 
-  // Merge new data
   const mergedListing = { ...oldListing, ...normalizedData, lastEditedAt: now.toISOString() };
 
-  // Determine what changed
-  const aiTriggerFields = ['name', 'summary', 'phone', 'phoneDisplay', 'whatsapp', 'directions', 'hours', 'nicheSpecific'];
+  const aiTriggerFields = ['name', 'summary', 'phone', 'phoneDisplay', 'whatsapp', 'directions', 'hours', 'nicheSpecific', 'ownerStory'];
   const changedFields = [];
   aiTriggerFields.forEach(field => {
     const oldVal = JSON.stringify(oldListing[field] || null);
@@ -132,14 +157,43 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
     if (oldVal !== newVal) changedFields.push(field);
   });
 
+  // Handle ownerStory clearing even if quota exceeded
+  const incomingStory = (mergedListing.ownerStory || '').trim();
+  const prevStory = (oldListing.ownerStory || '').trim();
+  if (!incomingStory && Object.prototype.hasOwnProperty.call(normalizedData, 'ownerStory')) {
+    mergedListing.ownerStory = '';
+    mergedListing.ownerStoryRaw = '';
+    mergedListing.ownerStoryCleanedAt = null;
+  } else if (incomingStory && incomingStory !== prevStory) {
+    mergedListing.ownerStoryRaw = incomingStory;
+  }
+
   const willRunAI = changedFields.length > 0 && !quotaExceeded;
   const functionsRun = [];
 
   if (willRunAI) {
     try {
+      // Step 0 (Automatic): Clean & structure ownerStory before Summary/FAQ/Blog run
+      if (incomingStory && (incomingStory !== prevStory || !oldListing.ownerStoryCleanedAt)) {
+        const cleanedStory = await cleanOwnerStoryWithAI(
+          incomingStory,
+          mergedListing.name,
+          dirData.nicheDisplay,
+          dirData.locationDisplay
+        );
+        mergedListing.ownerStory = cleanedStory;
+        mergedListing.ownerStoryRaw = incomingStory;
+        mergedListing.ownerStoryCleanedAt = now.toISOString();
+        functionsRun.push('cleanOwnerStory');
+      }
+
+      const storyBlock = mergedListing.ownerStory
+        ? `\nOWNER STORY (E-E-A-T — real owner experience, weave naturally without inventing facts):\n${mergedListing.ownerStory}\n`
+        : '';
+
       // Step 1: Business Summary
-      if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp'].includes(f))) {
-        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+      if (changedFields.some(f => ['name', 'summary', 'nicheSpecific', 'directions', 'hours', 'phone', 'whatsapp', 'ownerStory'].includes(f))) {
+        const summaryPrompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${mergedListing.name}", a "${dirData.nicheDisplay}" located in "${dirData.locationDisplay}". Use ONLY these details:\n${JSON.stringify(mergedListing, null, 2)}${storyBlock}\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services and authentic owner highlights if available. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
         
         const summaryText = await callAI(summaryPrompt);
         mergedListing.summary = summaryText.trim();
@@ -147,7 +201,7 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
       }
 
       // Step 2: FAQs
-      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+      const faqPrompt = `Generate exactly 3 FAQs for "${mergedListing.name}", a "${dirData.nicheDisplay}" in "${dirData.locationDisplay}".\nCONTEXT:\n- Summary: ${mergedListing.summary || 'N/A'}\n- Details: ${JSON.stringify(mergedListing.nicheSpecific || {})}${mergedListing.ownerStory ? `\n- Owner Story (E-E-A-T): ${mergedListing.ownerStory}` : ''}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
       
       try {
         const faqText = await callAI(faqPrompt, true);
@@ -159,7 +213,7 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
       } catch (e) { console.warn('FAQ regeneration failed:', e.message); }
 
       // Step 3: Blog
-      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nOutput ONLY the three sections.`;
+      const blogPrompt = `Generate a blog post for "${mergedListing.name}" in "${dirData.locationDisplay}".\n\nCRITICAL OUTPUT FORMATTING:\n1. [BLOG TITLE]: Punchy, SEO-optimized title.\n2. [BLOG EXCERPT]: Brief 2-3 sentence summary under 160 characters.\n3. [BLOG BODY]: Clean Markdown. Target 400-600 words.\n${mergedListing.ownerStory ? `\nOWNER STORY (E-E-A-T — weave authentically into the review): "${mergedListing.ownerStory}"\n` : ''}\nBUSINESS DETAILS:\n${JSON.stringify(mergedListing, null, 2)}\n\nLOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.\n\nOutput ONLY the three sections.`;
       
       try {
         const blogText = await callAI(blogPrompt);
@@ -177,11 +231,9 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
         }
       } catch (e) { console.warn('Blog regeneration failed:', e.message); }
 
-      // Increment AI counter
       mergedListing.aiUpdateCount = aiUpdateCount + 1;
       mergedListing.aiUpdateResetAt = aiUpdateResetAt.toISOString();
       mergedListing.lastAiUpdateAt = now.toISOString();
-
     } catch (aiError) {
       console.error('AI pipeline error:', aiError);
     }
@@ -471,7 +523,8 @@ exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 })
 exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
-  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+  const ownerStoryNote = listingData.ownerStory ? `\nOWNER STORY (E-E-A-T context):\n${listingData.ownerStory}\n` : '';
+  const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}${ownerStoryNote}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
   try {
     const text = await callAI(prompt);
@@ -508,7 +561,7 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
   const { listingData } = data;
-  const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+  const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}${listingData.ownerStory ? `\n- Owner Story (E-E-A-T): ${listingData.ownerStory}` : ''}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
   try {
     const text = await callAI(prompt, true);
@@ -584,11 +637,13 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
 
     let blogContent = listingData.blog ? (listingData.blog.title + '\n' + listingData.blog.body) : '';
     let faqContent = listingData.faqs && listingData.faqs.length > 0 ? listingData.faqs.map(f => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '';
+    let ownerStoryContent = listingData.ownerStory || '';
 
     if (isGated) {
       const phoneRegex = /(\+?254|0)?[17]\d{8}/g;
       blogContent = blogContent.replace(phoneRegex, '[contact hidden]');
       faqContent = faqContent.replace(phoneRegex, '[contact hidden]');
+      ownerStoryContent = ownerStoryContent.replace(phoneRegex, '[contact hidden]');
     }
 
     const contactRule = isGated
@@ -606,6 +661,7 @@ ${historyText}
 CONTEXT (SOURCE OF TRUTH):
 - Summary: ${listingData.summary || 'N/A'}
 - Amenities & Features: ${JSON.stringify(cleanNicheSpecific)}
+- About / Owner Story: ${ownerStoryContent || 'None provided'}
 - FAQs: ${faqContent || 'None provided'}
 - Full Review/Blog: ${blogContent || 'None provided'}
 
@@ -818,7 +874,7 @@ Return ONLY valid JSON in this format:
 });
 
 // ============================================
-// 16. OWNER: SMART UPDATE PIPELINE (Page Photo updates live even if locked)
+// 16. OWNER: SMART UPDATE PIPELINE (Auto-chains Clean Story -> Summary -> FAQs -> Blog)
 // ============================================
 exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId);
@@ -840,13 +896,11 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
   const oldListing = listings[listingIndex];
   const now = new Date();
 
-  // If locked: save draft fields into listing.draft, BUT let page thumbnail update LIVE so the page always looks fresh!
   if (isListingLocked(oldListing, now)) {
     const existingDraft = oldListing.draft || {};
     const draftFields = extractDraftPayload(newData);
     const editCount = (existingDraft.editCount || 0) + 1;
 
-    // Apply thumbnail updates live if provided by owner
     const updatedLiveListing = {
       ...oldListing,
       ...(newData.thumbnail !== undefined ? { thumbnail: newData.thumbnail, thumbnailStatus: 'ready' } : {}),
@@ -876,7 +930,6 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
     };
   }
 
-  // Unlocked: run full live update + AI pipeline
   const result = await applyOwnerUpdateAndAI(oldListing, newData, dirData, now);
   listings[listingIndex] = result.updatedListing;
   await dirRef.update({ listings: listings });
@@ -1358,4 +1411,17 @@ RULES:
   }
 
   return { categories: categories, fromCache: false };
+});
+
+// ============================================
+// 25. AI: SANITIZE OWNER STORY (Phase C)
+// ============================================
+exports.sanitizeOwnerStory = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
+  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  const { rawStory, businessName, niche, location } = data || {};
+  if (!rawStory || typeof rawStory !== 'string') {
+    throw new functions.https.HttpsError('invalid-argument', 'rawStory is required.');
+  }
+  const cleaned = await cleanOwnerStoryWithAI(rawStory, businessName, niche, location);
+  return { cleanedStory: cleaned };
 });
