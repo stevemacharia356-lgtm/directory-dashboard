@@ -67,5 +67,68 @@ service cloud.firestore {
       // Only Admin can update/delete directly (Cloud Functions also handle approve/reject)
       allow update, delete: if isAdmin();
     }
+
+    // =========================================================================
+    // BOOKING & SMS WALLET RULES
+    // =========================================================================
+
+    // OWNER WALLETS: One shared wallet per ownerUid
+    match /wallets/{ownerUid} {
+      // Owners can read their own wallet; Admin can read all
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        request.auth.uid == ownerUid
+      );
+
+      // All credits & deductions MUST go through Cloud Functions (atomic transactions)
+      allow create, update, delete: if false;
+    }
+
+    // WALLET TRANSACTIONS (Immutable M-Pesa-style Usage Statement)
+    match /walletTransactions/{txId} {
+      // Owners can read their own statement lines; Admin can read all
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      // Immutable audit log — written strictly by Cloud Functions (Admin SDK)
+      allow create, update, delete: if false;
+    }
+
+    // WALLET TOP-UP REQUESTS (Manual M-Pesa notifications)
+    match /walletTopUpRequests/{requestId} {
+      // Created via submitWalletTopUp Cloud Function (Admin SDK)
+      allow create: if false;
+
+      // Owners can read their own top-up requests; Admin can read all
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      // Only Admin can update/delete (Cloud Functions handle approve/reject)
+      allow update, delete: if isAdmin();
+    }
+
+    // BOOKINGS (Contains customer phone/name — strictly private!)
+    match /bookings/{bookingId} {
+      // Created strictly via submitBooking Cloud Function (rate limit + captcha + validation)
+      allow create: if false;
+
+      // Only the owning business owner or Admin can read bookings
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      // Owners respond via ownerRespondBooking Cloud Function; Admin can override
+      allow update, delete: if isAdmin();
+    }
+
+    // BOOKING RATE LIMITS (Server-only anti-spam tracking)
+    match /bookingRateLimits/{limitId} {
+      allow read, write: if false;
+    }
   }
 }
