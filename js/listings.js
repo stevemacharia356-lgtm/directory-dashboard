@@ -107,6 +107,7 @@ async function showListingForm(directorySlug, listingId) {
   
   window._dirLocation = dirData.locationDisplay || '';
   window._dirNiche = dirData.nicheDisplay || '';
+  window._dirNicheSlug = (dirData.nicheSlug || dirData.niche || dirData.directory || directorySlug || '').toLowerCase().trim();
 
   if (typeof navigateToView === 'function') {
     navigateToView('listing-detail', null);
@@ -117,6 +118,7 @@ async function showListingForm(directorySlug, listingId) {
     ? existingListing.annualPriceKES
     : 5000;
   const positionVal = (existingListing && existingListing.directoryPosition) ? existingListing.directoryPosition : '';
+  const bookingsEnabledVal = existingListing?.bookingsEnabled === true;
 
   const standingSectionHtml = existingListing ? `
     <div style="margin-top:1rem; padding:1rem; border-radius:8px; background:${standing.bg}; border:1px solid #e2e8f0;">
@@ -134,6 +136,29 @@ async function showListingForm(directorySlug, listingId) {
     ${buildPendingDraftHtml(directorySlug, existingListing)}
     ${buildOwnerStoryReadOnlyHtml(existingListing)}
   ` : '';
+
+  const bookingAdminSectionHtml = `
+    <div style="margin-top:1.25rem; background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:1rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.65rem;">
+        <strong style="color:#9a3412;">📅 Bookings & SMS Wallet</strong>
+        <button type="button" class="btn-secondary" id="btnRegenBookingForm" onclick="regenerateNicheBookingFormAdmin('${escapeListingHtml(window._dirNicheSlug)}', '${escapeListingHtml(window._dirNiche)}')" style="width:auto; padding:0.35rem 0.75rem; font-size:0.82rem;">🔁 Regenerate Booking Form</button>
+      </div>
+      <div class="form-group" style="margin-bottom:0.75rem;">
+        <label>Online Bookings ("Book Now" Button)</label>
+        <select id="listingBookingsEnabled">
+          <option value="false" ${bookingsEnabledVal ? '' : 'selected'}>Disabled (Default)</option>
+          <option value="true" ${bookingsEnabledVal ? 'selected' : ''}>Enabled (Show Book Now on Public Page)</option>
+        </select>
+        ${!existingListing?.ownerUid ? '<small style="color:#9a3412; display:block; margin-top:4px;">Note: Public "Book Now" only displays once a listing is claimed by an owner.</small>' : ''}
+      </div>
+      <div id="listingWalletBox" style="background:white; border:1px solid #e2e8f0; border-radius:6px; padding:0.7rem; margin-bottom:0.75rem; font-size:0.88rem;">
+        ${existingListing?.ownerUid ? 'Loading owner SMS wallet...' : '<span style="color:#64748b;">Owner SMS wallet links automatically after this listing is claimed.</span>'}
+      </div>
+      <div id="listingBookingPreviewBox" style="background:white; border:1px solid #e2e8f0; border-radius:6px; padding:0.7rem; font-size:0.85rem;">
+        Loading AI booking form fields for ${escapeListingHtml(window._dirNiche)}...
+      </div>
+    </div>
+  `;
 
   const content = document.getElementById('content');
   content.innerHTML = `
@@ -166,6 +191,7 @@ async function showListingForm(directorySlug, listingId) {
         </div>
       </div>
       ${standingSectionHtml}
+      ${bookingAdminSectionHtml}
       <div class="form-group" style="margin-top:1rem;">
         <label>Summary Description</label>
         <textarea id="listingSummary">${escapeListingHtml(existingListing?.summary || '')}</textarea>
@@ -263,6 +289,120 @@ async function showListingForm(directorySlug, listingId) {
   window._existingOwnerUid = existingListing?.ownerUid || null;
   window._existingCoOwnerUids = existingListing?.coOwnerUids || [];
   window._existingListing = existingListing ? JSON.parse(JSON.stringify(existingListing)) : null;
+
+  // Load owner wallet & booking form preview asynchronously
+  if (existingListing?.ownerUid) {
+    loadListingWalletSummary(existingListing.ownerUid);
+  }
+  loadNicheBookingPreview(window._dirNicheSlug, window._dirNiche);
+}
+
+async function loadListingWalletSummary(ownerUid) {
+  const box = document.getElementById('listingWalletBox');
+  if (!box) return;
+  try {
+    const wDoc = await db.collection('wallets').doc(ownerUid).get();
+    const w = wDoc.exists ? wDoc.data() : { balanceKES: 0, smsPriceKES: 1.00 };
+    const bal = Number(w.balanceKES || 0).toFixed(2);
+    const price = Number(w.smsPriceKES || 1.00).toFixed(2);
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+        <div>
+          <strong>Owner SMS Wallet:</strong> <span style="color:${Number(bal) > 0 ? '#15803d' : '#b91c1c'}; font-weight:700;">KES ${bal}</span>
+          <span style="color:#64748b; margin-left:0.5rem;">(SMS Price: KES ${price})</span>
+        </div>
+        <div style="display:flex; gap:0.4rem;">
+          <button type="button" class="btn-secondary" style="width:auto; padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="quickCreditOwnerFromListing('${escapeListingHtml(ownerUid)}', '${escapeListingHtml(w.ownerEmail || '')}', ${price})">+ Credit / Set Price</button>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    box.innerHTML = '<span style="color:#64748b;">Could not load wallet summary.</span>';
+  }
+}
+
+async function quickCreditOwnerFromListing(ownerUid, ownerEmail, currentPrice) {
+  const amtStr = prompt('Enter KES amount to credit to this owner wallet (enter 0 to only change SMS price):', '20');
+  if (amtStr === null) return;
+  const amountKES = Number(amtStr);
+  if (isNaN(amountKES) || amountKES < 0) {
+    alert('Invalid amount.');
+    return;
+  }
+
+  const priceStr = prompt('SMS Price per alert (KES):', String(currentPrice || 1));
+  if (priceStr === null) return;
+  const smsPriceKES = Number(priceStr);
+  if (isNaN(smsPriceKES) || smsPriceKES <= 0) {
+    alert('Invalid SMS price.');
+    return;
+  }
+
+  try {
+    const fn = functions.httpsCallable('adminAdjustWallet');
+    await fn({
+      ownerUid,
+      ownerEmail,
+      amountKES,
+      mode: 'credit',
+      reason: amountKES > 0 ? 'Admin starter / bonus SMS credit' : 'SMS rate update',
+      smsPriceKES
+    });
+    alert('Wallet updated!');
+    loadListingWalletSummary(ownerUid);
+  } catch (err) {
+    alert('Failed to update wallet: ' + err.message);
+  }
+}
+
+async function loadNicheBookingPreview(nicheSlug, nicheName) {
+  const box = document.getElementById('listingBookingPreviewBox');
+  if (!box || !nicheSlug) return;
+  try {
+    const doc = await db.collection('nicheFields').doc(nicheSlug).get();
+    const fields = (doc.exists && Array.isArray(doc.data().bookingFormFields)) ? doc.data().bookingFormFields : [];
+    if (fields.length === 0) {
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <span style="color:#64748b;">No AI booking form generated yet for <strong>${escapeListingHtml(nicheName)}</strong>.</span>
+          <button type="button" class="btn-secondary" style="width:auto; padding:0.25rem 0.65rem; font-size:0.8rem;" onclick="regenerateNicheBookingFormAdmin('${escapeListingHtml(nicheSlug)}', '${escapeListingHtml(nicheName)}')">✨ Generate Booking Form</button>
+        </div>
+      `;
+      return;
+    }
+
+    const listHtml = fields.map(f => {
+      const opts = (f.options && f.options.length) ? ` [${f.options.join(', ')}]` : '';
+      return `<li style="margin:2px 0;"><strong>${escapeListingHtml(f.label)}</strong> <span style="color:#64748b;">(${escapeListingHtml(f.inputType)}${f.required ? ', required' : ''}${escapeListingHtml(opts)})</span></li>`;
+    }).join('');
+
+    box.innerHTML = `
+      <div style="font-weight:700; margin-bottom:0.35rem; color:#0f172a;">AI Booking Form Preview (Read-Only for "${escapeListingHtml(nicheName)}"):</div>
+      <ul style="margin:0 0 0.35rem 1.2rem; padding:0;">${listHtml}</ul>
+      <div style="font-size:0.78rem; color:#64748b;">+ Universal fields added automatically: Full Name, Phone Number, Email (optional), Notes (optional)</div>
+    `;
+  } catch (err) {
+    box.innerHTML = '<span style="color:#64748b;">Could not load booking form preview.</span>';
+  }
+}
+
+async function regenerateNicheBookingFormAdmin(nicheSlug, nicheName) {
+  const btn = document.getElementById('btnRegenBookingForm');
+  if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+  try {
+    if (typeof ensureNicheBookingFields === 'function') {
+      await ensureNicheBookingFields(nicheSlug, nicheName, null, true);
+    } else {
+      const fn = functions.httpsCallable('getOrGenerateBookingForm');
+      await fn({ nicheSlug, nicheName, forceRegenerate: true });
+    }
+    await loadNicheBookingPreview(nicheSlug, nicheName);
+    alert(`Booking form fields regenerated for "${nicheName}"!`);
+  } catch (err) {
+    alert('Failed to regenerate booking form: ' + err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔁 Regenerate Booking Form'; }
+  }
 }
 
 async function setListingStanding(directorySlug, listingId, locked) {
@@ -525,6 +665,7 @@ async function saveListing(directorySlug, listingId) {
     const annualPriceKES = (!isNaN(annualPriceRaw) && annualPriceRaw >= 0) ? annualPriceRaw : 5000;
     const positionRaw = parseInt(document.getElementById('listingPosition').value, 10);
     const directoryPosition = (!isNaN(positionRaw) && positionRaw > 0) ? positionRaw : null;
+    const bookingsEnabled = document.getElementById('listingBookingsEnabled')?.value === 'true';
 
     const summary = document.getElementById('listingSummary').value.trim();
     const phoneDisplay = document.getElementById('listingPhone').value.trim();
@@ -559,6 +700,7 @@ async function saveListing(directorySlug, listingId) {
       id: id, name: name, slug: slug, verified: verified,
       annualPriceKES: annualPriceKES,
       directoryPosition: directoryPosition,
+      bookingsEnabled: bookingsEnabled,
       ownerUid: existingOwnerUid,
       coOwnerUids: existingCoOwnerUids,
       summary: summary, thumbnail: existingThumbnail, thumbnailAlt: photoAlt, thumbnailStatus: 'ready',
@@ -622,6 +764,10 @@ async function saveListing(directorySlug, listingId) {
       }
       transaction.update(docRef, { listings: listings, lastEditedAt: now });
     });
+
+    if (bookingsEnabled && window._dirNicheSlug && typeof ensureNicheBookingFields === 'function') {
+      await ensureNicheBookingFields(window._dirNicheSlug, window._dirNiche, null, false);
+    }
 
     try {
       const indexFn = functions.httpsCallable('rebuildSemanticIndex');

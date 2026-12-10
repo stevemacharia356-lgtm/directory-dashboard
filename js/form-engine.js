@@ -5,6 +5,24 @@
 let dynamicFieldsCache = {};
 let persistedFieldsCache = {};
 
+async function ensureNicheBookingFields(nicheSlug, nicheName, existingFields, forceRegenerate = false) {
+  const key = String(nicheSlug || '').toLowerCase().trim();
+  if (!key) return [];
+  try {
+    const fn = functions.httpsCallable('getOrGenerateBookingForm');
+    const res = await fn({
+      nicheSlug: key,
+      nicheName: nicheName || key,
+      existingFields: existingFields || [],
+      forceRegenerate: Boolean(forceRegenerate)
+    });
+    return (res.data && res.data.bookingFormFields) || [];
+  } catch (error) {
+    console.warn('Could not generate bookingFormFields:', error);
+    return [];
+  }
+}
+
 async function saveNicheFieldsToFirestore(nicheSlug, fields, layout) {
   const key = nicheSlug.toLowerCase();
   const docRef = db.collection('nicheFields').doc(key);
@@ -12,18 +30,25 @@ async function saveNicheFieldsToFirestore(nicheSlug, fields, layout) {
     const doc = await docRef.get();
     if (doc.exists && doc.data().layout) {
       console.log('Niche fields and layout already saved for:', key);
+      if (!Array.isArray(doc.data().bookingFormFields) || doc.data().bookingFormFields.length === 0) {
+        ensureNicheBookingFields(key, key, doc.data().fields || fields, false);
+      }
       return doc.data().fields;
     }
     
-    // Save fields AND layout
+    // Save fields AND layout (merge preserves galleryCategories / bookingFormFields)
     await docRef.set({
       nicheSlug: key,
       fields: fields,
       layout: layout || null,
-      createdAt: new Date().toISOString(),
+      createdAt: (doc.exists && doc.data().createdAt) ? doc.data().createdAt : new Date().toISOString(),
       updatedAt: new Date().toISOString()
-    });
+    }, { merge: true });
     console.log('Saved new niche fields and layout to Firestore:', key);
+
+    // Trigger 1: Generate AI booking form fields for this niche
+    await ensureNicheBookingFields(key, key, fields, false);
+
     return fields;
   } catch (error) {
     console.error('Failed to save niche fields:', error);
@@ -99,7 +124,7 @@ async function renderNicheForm(nicheSlug, containerElement, existingData) {
       const result = await fetchNicheFieldsFromGemini(nicheSlug);
       fields = result.fields;
       dynamicFieldsCache[nicheSlug] = fields;
-      // Save fields AND layout to Firestore
+      // Save fields, layout, and bookingFormFields to Firestore
       await saveNicheFieldsToFirestore(nicheSlug, fields, result.layout);
     } catch (error) {
       console.error('Failed to fetch niche fields:', error);

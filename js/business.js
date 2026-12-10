@@ -16,7 +16,7 @@ function showBusinessList() {
     const container = document.getElementById('businessList');
     if (!container) return;
     if (businesses.length === 0) { container.innerHTML = '<p style="color:#666;">No business pages yet.</p>'; return; }
-    container.innerHTML = businesses.map(b => '<div class="card"><span class="status-badge status-' + (b.status === 'published' ? 'published' : 'draft') + '">' + b.status + '</span><span class="status-badge ' + (b.verified ? 'status-published' : 'status-draft') + '" style="margin-left:0.5rem;">' + (b.verified ? '✓ Verified' : 'Free') + '</span><h3>' + b.name + '</h3><p style="color:#666;">' + (b.location || '') + '</p><p style="color:#666;">' + (b.tagline || '') + '</p><div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="editBusiness(\'' + b.id + '\')">Edit</button>' + (b.status === 'draft' ? '<button class="btn-success" onclick="publishBusiness(\'' + b.id + '\')">Publish</button>' : '<button class="btn-secondary" onclick="unpublishBusiness(\'' + b.id + '\')">Unpublish</button>') + '<button class="btn-danger" onclick="deleteBusiness(\'' + b.id + '\')">Delete</button></div></div>').join('');
+    container.innerHTML = businesses.map(b => '<div class="card"><span class="status-badge status-' + (b.status === 'published' ? 'published' : 'draft') + '">' + b.status + '</span><span class="status-badge ' + (b.verified ? 'status-published' : 'status-draft') + '" style="margin-left:0.5rem;">' + (b.verified ? '✓ Verified' : 'Free') + '</span>' + (b.bookingsEnabled ? '<span class="status-badge status-published" style="margin-left:0.5rem; background:#ffedd5; color:#9a3412;">📅 Bookings On</span>' : '') + '<h3>' + b.name + '</h3><p style="color:#666;">' + (b.location || '') + '</p><p style="color:#666;">' + (b.tagline || '') + '</p><div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="editBusiness(\'' + b.id + '\')">Edit</button>' + (b.status === 'draft' ? '<button class="btn-success" onclick="publishBusiness(\'' + b.id + '\')">Publish</button>' : '<button class="btn-secondary" onclick="unpublishBusiness(\'' + b.id + '\')">Unpublish</button>') + '<button class="btn-danger" onclick="deleteBusiness(\'' + b.id + '\')">Delete</button></div></div>').join('');
     
     if (typeof updateBackButtonVisibility === 'function') {
       updateBackButtonVisibility();
@@ -26,6 +26,7 @@ function showBusinessList() {
 
 function buildBusinessForm(data, slug) {
   const d = data || {};
+  window._existingBizHero = d.heroImage || '';
   const faqRows = (d.faqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + faq.question + '" id="bizFaqQ' + idx + '"></div><div class="form-group"><textarea id="bizFaqA' + idx + '">' + faq.answer + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('');
 
   // Add to navigation history
@@ -39,6 +40,7 @@ function buildBusinessForm(data, slug) {
     '<div class="form-group"><label>Location *</label><input type="text" id="bizLocation" value="' + (d.location || '') + '" oninput="updateBizSlug()"></div>' +
     '<div class="form-group"><label>URL Slug (auto-generated)</label><input type="text" id="bizSlug" readonly style="background:#f5f5f5;" value="' + (slug || '') + '"></div>' +
     '<div class="form-group"><label>Verified Status</label><select id="bizVerified"><option value="false" ' + (d.verified === true ? '' : 'selected') + '>Free (unverified)</option><option value="true" ' + (d.verified === true ? 'selected' : '') + '>✓ Verified</option></select></div>' +
+    '<div class="form-group"><label>Online Bookings ("Book Now" Button)</label><select id="bizBookingsEnabled"><option value="false" ' + (d.bookingsEnabled === true ? '' : 'selected') + '>Disabled (Default)</option><option value="true" ' + (d.bookingsEnabled === true ? 'selected' : '') + '>Enabled (Show Book Now on Public Page)</option></select></div>' +
     '<div class="form-group"><label>Category</label><input type="text" id="bizCategory" value="' + (d.category || '') + '" placeholder="e.g., Nightclub, Supermarket, Gym, Salon"></div>' +
     '<div class="form-group"><label>Tagline</label><input type="text" id="bizTagline" value="' + (d.tagline || '') + '"></div>' +
     '<div class="form-group"><label>About / Description</label><textarea id="bizDescription">' + (d.description || '') + '</textarea></div>' +
@@ -222,6 +224,8 @@ async function saveBusiness(status, existingSlug) {
   try {
     const name = document.getElementById('bizName').value.trim();
     const category = document.getElementById('bizCategory').value.trim();
+    const nicheSlug = category ? category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : '';
+    const bookingsEnabled = document.getElementById('bizBookingsEnabled')?.value === 'true';
     const tagline = document.getElementById('bizTagline').value.trim();
     const description = document.getElementById('bizDescription').value.trim();
     const location = document.getElementById('bizLocation').value.trim();
@@ -265,13 +269,14 @@ async function saveBusiness(status, existingSlug) {
     const docRef = db.collection('businesses').doc(slug);
 
     const data = {
-      name: name, category: category, tagline: tagline, description: description,
+      name: name, category: category, nicheSlug: nicheSlug, bookingsEnabled: bookingsEnabled,
+      tagline: tagline, description: description,
       location: location, verified: verified,
       phone: phone, phoneDisplay: phoneDisplay, whatsapp: whatsapp, whatsappMessage: whatsappMessage,
       services: services,
       openingHours: { weekdays: hoursWeekdays, saturday: hoursSaturday, sunday: hoursSunday },
       directions: directions, coordinates: { lat: lat, lng: lng },
-      heroImage: '', heroImageAlt: heroAlt, photos: [], gallery: gallery,
+      heroImage: window._existingBizHero || '', heroImageAlt: heroAlt, photos: [], gallery: gallery,
       faqs: faqs,
       blogKeyword: blogKeyword, blogStandout: blogStandout, blogOwnerStory: blogOwnerStory,
       blog: { title: blogTitle, body: blogBody, lastModified: now },
@@ -286,6 +291,11 @@ async function saveBusiness(status, existingSlug) {
     }
 
     await docRef.set(data, { merge: true });
+
+    if (bookingsEnabled && nicheSlug && typeof ensureNicheBookingFields === 'function') {
+      await ensureNicheBookingFields(nicheSlug, category, null, false);
+    }
+
     showBusinessList();
   } catch (error) {
     console.error('Save failed:', error);
