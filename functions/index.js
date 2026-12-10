@@ -1419,3 +1419,15 @@ exports.sanitizeOwnerStory = functions.runWith({ timeoutSeconds: 120 }).https.on
   const cleaned = await cleanOwnerStoryWithAI(rawStory, businessName, niche, location);
   return { cleanedStory: cleaned };
 });
+
+// ============================================
+// BOOKING & SMS WALLET MODULE (Functions 26-37)
+// ============================================
+Object.assign(exports, require('./booking-wallet')({
+  functions,
+  admin,
+  callAI,
+  isAdmin,
+  isListingLocked,
+  verifyListingOwnership
+}));
