@@ -49,6 +49,41 @@ function renderBookingStatusBadge(status) {
   return `<span style="background:${cfg.bg}; color:${cfg.color}; padding:3px 10px; border-radius:12px; font-size:0.8rem; font-weight:700;">${cfg.label}</span>`;
 }
 
+function renderSelectedItemsBlock(b) {
+  const items = Array.isArray(b.selectedItems) ? b.selectedItems : [];
+  if (items.length === 0) return '';
+
+  const totalKes = Number(b.estimatedTotalKES) || 0;
+  const rows = items.map(it => {
+    const qty = Number(it.quantity) || 1;
+    const lineTotal = Number(it.lineTotalKES) || 0;
+    const unitPrice = Number(it.priceKES) || 0;
+    const priceLabel = unitPrice > 0
+      ? `KES ${lineTotal.toLocaleString('en-KE')} (${qty} × KES ${unitPrice.toLocaleString('en-KE')} ${escapeBookingHtml(it.priceUnit || '')})`
+      : `${qty} × Price on request`;
+
+    return `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; padding:5px 0; border-bottom:1px dashed #fed7aa;">
+        <div style="display:flex; align-items:center; gap:0.5rem; min-width:0;">
+          ${it.photo ? `<img src="${escapeBookingHtml(it.photo)}" alt="${escapeBookingHtml(it.name || '')}" style="width:34px; height:34px; object-fit:cover; border-radius:6px; flex-shrink:0;">` : ''}
+          <span style="font-size:0.85rem; color:#0f172a; font-weight:600;">${qty}× ${escapeBookingHtml(it.name || 'Item')}</span>
+        </div>
+        <span style="font-size:0.82rem; color:#9a3412; font-weight:600; white-space:nowrap;">${priceLabel}</span>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div style="margin:8px 0; padding:8px 10px; background:#fff7ed; border:1px solid #fed7aa; border-radius:8px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <strong style="font-size:0.82rem; color:#c2410c; text-transform:uppercase; letter-spacing:0.03em;">Selected Items (${items.length})</strong>
+        ${totalKes > 0 ? `<strong style="font-size:0.9rem; color:#9a3412;">Est. Total: KES ${totalKes.toLocaleString('en-KE')}</strong>` : ''}
+      </div>
+      ${rows}
+    </div>
+  `;
+}
+
 async function loadBookingsTab() {
   const content = document.getElementById('content');
   if (!content) return;
@@ -87,7 +122,8 @@ function renderAdminBookingsView() {
     if (bookingStatusFilter !== 'all' && b.status !== bookingStatusFilter) return false;
     if (bookingBusinessFilter !== 'all' && b.businessName !== bookingBusinessFilter) return false;
     if (q) {
-      const hay = `${b.bookingRef || ''} ${b.customerName || ''} ${b.customerPhone || ''} ${b.customerPhoneDisplay || ''} ${b.businessName || ''}`.toLowerCase();
+      const itemsText = Array.isArray(b.selectedItems) ? b.selectedItems.map(i => i.name || '').join(' ') : '';
+      const hay = `${b.bookingRef || ''} ${b.customerName || ''} ${b.customerPhone || ''} ${b.customerPhoneDisplay || ''} ${b.businessName || ''} ${itemsText}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -103,7 +139,7 @@ function renderAdminBookingsView() {
         }).join('')}
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:0.75rem;">
-        <input type="text" id="bookingSearchInput" value="${escapeBookingHtml(bookingSearchQuery)}" placeholder="Search customer name, phone, ref, business..." style="padding:0.55rem; border:1px solid #cbd5e1; border-radius:6px;" oninput="onBookingSearchInput(this.value)">
+        <input type="text" id="bookingSearchInput" value="${escapeBookingHtml(bookingSearchQuery)}" placeholder="Search customer, phone, ref, business, or item..." style="padding:0.55rem; border:1px solid #cbd5e1; border-radius:6px;" oninput="onBookingSearchInput(this.value)">
         <select id="bookingBizSelect" style="padding:0.55rem; border:1px solid #cbd5e1; border-radius:6px;" onchange="setBookingBizFilter(this.value)">
           <option value="all">All Businesses (${businesses.length})</option>
           ${businesses.map(bn => `<option value="${escapeBookingHtml(bn)}" ${bookingBusinessFilter === bn ? 'selected' : ''}>${escapeBookingHtml(bn)}</option>`).join('')}
@@ -137,6 +173,8 @@ function renderAdminBookingsView() {
       });
     }
 
+    const selectedItemsHtml = renderSelectedItemsBlock(b);
+
     const borderColors = {
       pending: '#f59e0b',
       confirmed: '#16a34a',
@@ -160,6 +198,7 @@ function renderAdminBookingsView() {
               <a href="tel:${escapeBookingHtml(b.customerPhone || '')}" style="color:#0066cc; font-weight:600;">${escapeBookingHtml(b.customerPhoneDisplay || b.customerPhone || '')}</a>
               ${b.customerEmail ? ` · ${escapeBookingHtml(b.customerEmail)}` : ''}
             </p>
+            ${selectedItemsHtml}
             ${detailsHtml ? `<div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin:8px 0;">${detailsHtml}</div>` : ''}
             ${b.notes ? `<p style="margin:4px 0; font-size:0.88rem; color:#475569;"><strong>Notes:</strong> ${escapeBookingHtml(b.notes)}</p>` : ''}
             ${b.declineReason ? `<p style="margin:4px 0; font-size:0.85rem; color:#b91c1c;"><strong>Decline reason:</strong> ${escapeBookingHtml(b.declineReason)}</p>` : ''}

@@ -1,3 +1,4 @@
+// v2.0 Visual Booking Catalog + Multi-Provider SMS Wallet
 const crypto = require('crypto');
 const cors = require('cors')({ origin: true });
 
@@ -6,22 +7,74 @@ const LOW_WALLET_THRESHOLD_KES = 5.00;
 const RATE_LIMIT_MS = 10 * 60 * 1000; // 10 minutes per IP per listing
 const CHALLENGE_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
 const CHALLENGE_MIN_FILL_MS = 2000; // 2 seconds anti-bot minimum
+const MAX_BOOKING_ITEMS_PER_LISTING = 50;
+const MAX_PHOTOS_PER_ITEM = 3;
 
 const GENERIC_FALLBACK_BOOKING_FIELDS = [
   { fieldName: 'date', label: 'Preferred Date', inputType: 'date', required: true, options: [], min: null, max: null },
   { fieldName: 'time', label: 'Preferred Time', inputType: 'time', required: false, options: [], min: null, max: null }
 ];
 
+const GENERIC_FALLBACK_CATALOG_TEMPLATE = {
+  sectionTitle: 'Services, Packages & Pricing',
+  itemLabel: 'Service / Package',
+  categories: ['Featured Offerings', 'Standard Packages', 'Add-ons & Extras'],
+  unitOptions: ['per service', 'per session', 'per day', 'per person', 'flat rate'],
+  sampleItems: [
+    {
+      category: 'Featured Offerings',
+      name: 'Standard Service Package',
+      suggestedPriceKES: 1000,
+      priceUnit: 'per service',
+      description: 'Core service package tailored to customer needs.'
+    }
+  ]
+};
+
 // ============================================
-// CONFIG & PHONE / SMS HELPERS
+// MULTI-PROVIDER SMS CONFIG (TalkSasa / TextBee / Africa's Talking)
 // ============================================
-function getATConfig(functions) {
-  const cfg = (functions.config && functions.config().africastalking) || {};
-  const env = (process.env.AT_ENV || cfg.env || 'sandbox').toLowerCase().trim();
-  const username = (process.env.AT_USERNAME || cfg.username || (env === 'sandbox' ? 'sandbox' : '')).trim();
-  const apiKey = (process.env.AT_API_KEY || cfg.key || '').trim();
-  const senderId = (process.env.AT_SENDER_ID || cfg.sender_id || '').trim();
-  return { env, username, apiKey, senderId };
+function getSmsConfig(functions) {
+  const cfg = (functions.config && functions.config()) || {};
+  const smsCfg = cfg.sms || {};
+  const tbCfg = cfg.textbee || {};
+  const tsCfg = cfg.talksasa || {};
+  const atCfg = cfg.africastalking || {};
+
+  const tbKey = (process.env.TEXTBEE_API_KEY || tbCfg.key || '').trim();
+  const tbDevice = (process.env.TEXTBEE_DEVICE_ID || tbCfg.device_id || '').trim();
+  const tbSimRaw = process.env.TEXTBEE_SIM_SLOT !== undefined ? process.env.TEXTBEE_SIM_SLOT : tbCfg.sim_slot;
+  const tbSimSlotIndex = (tbSimRaw !== undefined && tbSimRaw !== null && String(tbSimRaw).trim() !== '' && !isNaN(Number(tbSimRaw)))
+    ? Number(tbSimRaw)
+    : null;
+
+  const tsToken = (process.env.TALKSASA_API_TOKEN || tsCfg.token || '').trim();
+  const tsSender = (process.env.TALKSASA_SENDER_ID || tsCfg.sender_id || 'TALK-SASA').trim();
+
+  const atEnv = (process.env.AT_ENV || atCfg.env || 'sandbox').toLowerCase().trim();
+  const atUser = (process.env.AT_USERNAME || atCfg.username || (atEnv === 'sandbox' ? 'sandbox' : '')).trim();
+  const atKey = (process.env.AT_API_KEY || atCfg.key || '').trim();
+  const atSender = (process.env.AT_SENDER_ID || atCfg.sender_id || '').trim();
+
+  let provider = (process.env.SMS_PROVIDER || smsCfg.provider || '').toLowerCase().trim();
+  if (!provider) {
+    if (tsToken) provider = 'talksasa';
+    else if (tbKey) provider = 'textbee';
+    else if (atKey) provider = 'africastalking';
+  }
+
+  const configured =
+    (provider === 'talksasa' && !!tsToken) ||
+    (provider === 'textbee' && !!tbKey) ||
+    (provider === 'africastalking' && !!atKey && !!atUser);
+
+  return {
+    provider,
+    configured,
+    talksasa: { token: tsToken, senderId: tsSender },
+    textbee: { apiKey: tbKey, deviceId: tbDevice, simSlotIndex: tbSimSlotIndex },
+    africastalking: { env: atEnv, username: atUser, apiKey: atKey, senderId: atSender }
+  };
 }
 
 function getChallengeSecret(functions, adminUid) {
@@ -60,7 +113,6 @@ function normalizeKenyaPhone(raw) {
 }
 
 function getEatTodayDateString() {
-  // Africa/Nairobi is UTC+3 year-round
   const eatNow = new Date(Date.now() + 3 * 60 * 60 * 1000);
   return eatNow.toISOString().slice(0, 10);
 }
@@ -69,12 +121,12 @@ function roundMoney(num) {
   return Math.round((Number(num) || 0) * 100) / 100;
 }
 
-async function sendSmsViaAfricasTalking(functions, toPhoneE164, rawMessage) {
+async function sendSmsViaProvider(functions, toPhoneE164, rawMessage) {
   const smsText = toGsm7(rawMessage).slice(0, 160);
-  const { env, username, apiKey, senderId } = getATConfig(functions);
+  const cfg = getSmsConfig(functions);
 
-  if (!apiKey || !username) {
-    console.log(`[SMS DRY-RUN - no AT key configured] To: ${toPhoneE164} | Msg: ${smsText}`);
+  if (!cfg.configured) {
+    console.log(`[SMS DRY-RUN - no SMS key configured] To: ${toPhoneE164} | Msg: ${smsText}`);
     return {
       sent: false,
       dryRun: true,
@@ -83,6 +135,84 @@ async function sendSmsViaAfricasTalking(functions, toPhoneE164, rawMessage) {
     };
   }
 
+  // 1. TALKSASA (Cloud Provider — KES 0.35/SMS)
+  if (cfg.provider === 'talksasa') {
+    const cleanPhone = toPhoneE164.replace(/[^0-9]/g, '');
+    const cleanToken = cfg.talksasa.token;
+
+    const endpoint = `https://bulksms.talksasa.com/api/v3/sms/send?api_token=${encodeURIComponent(cleanToken)}`;
+    const payload = {
+      api_token: cleanToken,
+      recipient: cleanPhone,
+      sender_id: cfg.talksasa.senderId,
+      type: 'plain',
+      message: smsText
+    };
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${cleanToken}`
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const respText = await resp.text();
+    let json = {};
+    try { json = JSON.parse(respText); } catch (e) {}
+
+    if (!resp.ok || json.status === 'error') {
+      throw new Error(`TalkSasa error (${resp.status}): ${json.message || respText}`);
+    }
+
+    return {
+      sent: true,
+      dryRun: false,
+      status: 'sent',
+      messageId: json?.data?.uid || json?.data?.id || '',
+      text: smsText
+    };
+  }
+
+  // 2. TEXTBEE (Android Phone SIM Gateway)
+  if (cfg.provider === 'textbee') {
+    const payload = {
+      recipients: [toPhoneE164],
+      message: smsText
+    };
+    if (cfg.textbee.deviceId) payload.deviceId = cfg.textbee.deviceId;
+    if (cfg.textbee.simSlotIndex !== null && Number.isInteger(cfg.textbee.simSlotIndex)) {
+      payload.simSlotIndex = cfg.textbee.simSlotIndex;
+    }
+
+    const resp = await fetch('https://api.textbee.dev/api/v1/gateway/send-sms', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cfg.textbee.apiKey
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const respText = await resp.text();
+    if (!resp.ok) {
+      throw new Error(`TextBee HTTP ${resp.status}: ${respText}`);
+    }
+    let json = {};
+    try { json = JSON.parse(respText); } catch (e) {}
+    return {
+      sent: true,
+      dryRun: false,
+      status: 'sent',
+      messageId: json?.data?.smsBatchId || json?.smsBatchId || '',
+      text: smsText
+    };
+  }
+
+  // 3. AFRICA'S TALKING (Sandbox or Live)
+  const { env, username, apiKey, senderId } = cfg.africastalking;
   const endpoint = env === 'live'
     ? 'https://api.africastalking.com/version1/messaging'
     : 'https://api.sandbox.africastalking.com/version1/messaging';
@@ -91,9 +221,7 @@ async function sendSmsViaAfricasTalking(functions, toPhoneE164, rawMessage) {
   params.append('username', username);
   params.append('to', toPhoneE164);
   params.append('message', smsText);
-  if (senderId) {
-    params.append('from', senderId);
-  }
+  if (senderId) params.append('from', senderId);
 
   const resp = await fetch(endpoint, {
     method: 'POST',
@@ -157,9 +285,9 @@ async function chargeWalletAndSendSms({
     return { sent: false, status: 'invalid_phone' };
   }
 
-  const { apiKey, username } = getATConfig(functions);
-  if (!apiKey || !username) {
-    const dry = await sendSmsViaAfricasTalking(functions, normalizedTo.e164, message);
+  const cfg = getSmsConfig(functions);
+  if (!cfg.configured) {
+    const dry = await sendSmsViaProvider(functions, normalizedTo.e164, message);
     return { sent: false, status: 'dry_run_no_key', text: dry.text };
   }
 
@@ -239,9 +367,8 @@ async function chargeWalletAndSendSms({
   }
 
   try {
-    const smsRes = await sendSmsViaAfricasTalking(functions, normalizedTo.e164, message);
+    const smsRes = await sendSmsViaProvider(functions, normalizedTo.e164, message);
 
-    // Optional single Low Wallet Alert if remaining balance can afford it
     if (chargeResult.shouldSendLowAlert) {
       await triggerLowWalletAlertIfEligible({
         db,
@@ -261,7 +388,6 @@ async function chargeWalletAndSendSms({
   } catch (smsErr) {
     console.error('SMS sending failed after wallet debit, refunding:', smsErr.message);
 
-    // Compensating atomic refund so owner never loses money on failed SMS
     const refundIso = new Date().toISOString();
     await db.runTransaction(async (t) => {
       const wDoc = await t.get(walletRef);
@@ -337,12 +463,12 @@ async function triggerLowWalletAlertIfEligible({ db, functions, ownerUid, ownerP
 
   if (res.ok) {
     const msg = `KEDIRECT: SMS wallet low (KES ${res.newBal.toFixed(2)} left). Top up at owners.kedirectory.co.ke to keep getting booking alerts.`;
-    await sendSmsViaAfricasTalking(functions, ownerPhoneE164, msg);
+    await sendSmsViaProvider(functions, ownerPhoneE164, msg);
   }
 }
 
 // ============================================
-// BOOKING FORM AI SANITIZER & SUMMARY
+// BOOKING FORM & CATALOG AI SANITIZERS
 // ============================================
 function sanitizeBookingFormFields(rawFields) {
   if (!Array.isArray(rawFields)) return GENERIC_FALLBACK_BOOKING_FIELDS;
@@ -363,7 +489,6 @@ function sanitizeBookingFormFields(rawFields) {
       .trim();
     if (!rawName) continue;
 
-    // Convert to camelCase
     const words = rawName.split(/\s+/);
     const camel = words[0].toLowerCase() + words.slice(1).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join('');
     const lowerCheck = camel.toLowerCase();
@@ -375,7 +500,6 @@ function sanitizeBookingFormFields(rawFields) {
     let inputType = String(item.inputType || 'text').toLowerCase().trim();
     if (!allowedTypes.has(inputType)) inputType = 'text';
 
-    // Enforce date/time types when obvious from label/name
     if (/\b(date|check-?in|check-?out)\b/i.test(label) && inputType === 'text') inputType = 'date';
     if (/\btime\b/i.test(label) && inputType === 'text') inputType = 'time';
 
@@ -414,8 +538,111 @@ function sanitizeBookingFormFields(rawFields) {
   return clean.length >= 1 ? clean : GENERIC_FALLBACK_BOOKING_FIELDS;
 }
 
-function buildBookingSummary(formFields, nicheAnswers) {
+function sanitizeCatalogTemplate(raw) {
+  if (!raw || typeof raw !== 'object') return GENERIC_FALLBACK_CATALOG_TEMPLATE;
+
+  const sectionTitle = String(raw.sectionTitle || 'Menu, Packages & Pricing').trim().slice(0, 60) || 'Menu, Packages & Pricing';
+  const itemLabel = String(raw.itemLabel || 'Item / Package').trim().slice(0, 40) || 'Item / Package';
+
+  const categories = Array.isArray(raw.categories)
+    ? raw.categories.map(c => String(c || '').trim().slice(0, 50)).filter(Boolean).slice(0, 8)
+    : [];
+
+  const unitOptions = Array.isArray(raw.unitOptions)
+    ? raw.unitOptions.map(u => String(u || '').trim().slice(0, 30)).filter(Boolean).slice(0, 8)
+    : [];
+
+  const sampleItems = [];
+  if (Array.isArray(raw.sampleItems)) {
+    for (const s of raw.sampleItems) {
+      if (!s || typeof s !== 'object') continue;
+      const name = String(s.name || '').trim().slice(0, 80);
+      if (!name) continue;
+      const category = String(s.category || categories[0] || 'General').trim().slice(0, 50);
+      const priceNum = Number(s.suggestedPriceKES);
+      const suggestedPriceKES = Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum) : 500;
+      const priceUnit = String(s.priceUnit || unitOptions[0] || 'per item').trim().slice(0, 30);
+      const description = String(s.description || '').trim().slice(0, 160);
+      sampleItems.push({ category, name, suggestedPriceKES, priceUnit, description });
+      if (sampleItems.length >= 6) break;
+    }
+  }
+
+  return {
+    sectionTitle,
+    itemLabel,
+    categories: categories.length > 0 ? categories : GENERIC_FALLBACK_CATALOG_TEMPLATE.categories,
+    unitOptions: unitOptions.length > 0 ? unitOptions : GENERIC_FALLBACK_CATALOG_TEMPLATE.unitOptions,
+    sampleItems: sampleItems.length > 0 ? sampleItems : GENERIC_FALLBACK_CATALOG_TEMPLATE.sampleItems
+  };
+}
+
+function sanitizeOwnerBookingItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const clean = [];
+  const seenIds = new Set();
+
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i];
+    if (!raw || typeof raw !== 'object') continue;
+
+    const name = String(raw.name || '').trim().slice(0, 100);
+    if (!name) continue;
+
+    let id = String(raw.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!id || seenIds.has(id)) {
+      id = `item-${Date.now().toString(36)}-${i}`;
+    }
+    seenIds.add(id);
+
+    const category = String(raw.category || 'General').trim().slice(0, 60) || 'General';
+    const rawPrice = Number(raw.priceKES);
+    const priceKES = Number.isFinite(rawPrice) && rawPrice >= 0 ? roundMoney(rawPrice) : 0;
+    const priceUnit = String(raw.priceUnit || 'per item').trim().slice(0, 40) || 'per item';
+    const description = String(raw.description || '').trim().slice(0, 240);
+    const available = raw.available !== false;
+
+    const photos = [];
+    if (Array.isArray(raw.photos)) {
+      for (const p of raw.photos) {
+        if (photos.length >= MAX_PHOTOS_PER_ITEM) break;
+        const src = typeof p === 'string' ? p.trim() : String(p?.src || '').trim();
+        if (!/^https?:\/\//i.test(src)) continue;
+        const alt = typeof p === 'object' && p?.alt
+          ? String(p.alt).trim().slice(0, 140)
+          : `${name} photo`;
+        photos.push({ src, alt });
+      }
+    }
+
+    clean.push({
+      id,
+      category,
+      name,
+      priceKES,
+      priceUnit,
+      description,
+      photos,
+      available
+    });
+
+    if (clean.length >= MAX_BOOKING_ITEMS_PER_LISTING) break;
+  }
+
+  return clean;
+}
+
+function buildBookingSummary(formFields, nicheAnswers, selectedItems = [], estimatedTotalKES = 0) {
   const parts = [];
+
+  if (Array.isArray(selectedItems) && selectedItems.length > 0) {
+    const first = selectedItems[0];
+    const qtyLabel = first.quantity > 1 ? `${first.quantity}x ` : '';
+    const extraCount = selectedItems.length > 1 ? ` +${selectedItems.length - 1}` : '';
+    const totalLabel = estimatedTotalKES > 0 ? ` KES ${Math.round(estimatedTotalKES)}` : '';
+    parts.push(toGsm7(`${qtyLabel}${first.name}${extraCount}${totalLabel}`).slice(0, 42));
+  }
+
   if (Array.isArray(formFields)) {
     for (const f of formFields) {
       const val = nicheAnswers ? nicheAnswers[f.fieldName] : null;
@@ -450,9 +677,6 @@ module.exports = function createBookingWalletFunctions({
   const db = admin.firestore();
   const ADMIN_UID = 'HeFAnMcMYmezlygWylwOSga7OEv1';
 
-  // ------------------------------------------
-  // HELPER: TARGET RESOLUTION (Listing OR Business)
-  // ------------------------------------------
   async function loadTargetDocument({ targetType, directoryId, listingId, businessId }) {
     if (targetType === 'business' || (!directoryId && businessId)) {
       const bId = String(businessId || '').trim();
@@ -501,18 +725,35 @@ module.exports = function createBookingWalletFunctions({
 
   async function generateAndPersistBookingForm({ nicheSlug, nicheName, locationDisplay, existingFields, forceRegenerate }) {
     const cleanSlug = String(nicheSlug || '').toLowerCase().trim();
-    if (!cleanSlug) return { bookingFormFields: GENERIC_FALLBACK_BOOKING_FIELDS, fromCache: false };
+    if (!cleanSlug) {
+      return {
+        bookingFormFields: GENERIC_FALLBACK_BOOKING_FIELDS,
+        bookingCatalogTemplate: GENERIC_FALLBACK_CATALOG_TEMPLATE,
+        fromCache: false
+      };
+    }
 
     const nicheRef = db.collection('nicheFields').doc(cleanSlug);
     const nicheDoc = await nicheRef.get();
     const existingData = nicheDoc.exists ? nicheDoc.data() : {};
 
-    if (!forceRegenerate && Array.isArray(existingData.bookingFormFields) && existingData.bookingFormFields.length > 0) {
-      return { bookingFormFields: existingData.bookingFormFields, fromCache: true };
+    const hasCachedFields = !forceRegenerate && Array.isArray(existingData.bookingFormFields) && existingData.bookingFormFields.length > 0;
+    const hasCachedCatalog = !forceRegenerate && existingData.bookingCatalogTemplate && Array.isArray(existingData.bookingCatalogTemplate.categories) && existingData.bookingCatalogTemplate.categories.length > 0;
+
+    if (hasCachedFields && hasCachedCatalog) {
+      return {
+        bookingFormFields: existingData.bookingFormFields,
+        bookingCatalogTemplate: existingData.bookingCatalogTemplate,
+        fromCache: true
+      };
     }
 
     const fieldsContext = existingFields || existingData.fields || [];
-    const prompt = `You are a UX and conversion expert designing a customer booking / inquiry form for a "${nicheName || cleanSlug}" business in ${locationDisplay || 'Kenya'}.
+    const updates = { nicheSlug: cleanSlug };
+
+    let fields = existingData.bookingFormFields || GENERIC_FALLBACK_BOOKING_FIELDS;
+    if (!hasCachedFields) {
+      const prompt = `You are a UX and conversion expert designing a customer booking / inquiry form for a "${nicheName || cleanSlug}" business in ${locationDisplay || 'Kenya'}.
 
 ALREADY COLLECTED ON BUSINESS PROFILE (for context only):
 ${JSON.stringify(fieldsContext)}
@@ -541,30 +782,82 @@ Output ONLY valid JSON array:
   }
 ]`;
 
-    let fields = GENERIC_FALLBACK_BOOKING_FIELDS;
-    try {
-      const text = await callAI(prompt, true);
-      const jsonMatch = text.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        fields = sanitizeBookingFormFields(parsed);
+      fields = GENERIC_FALLBACK_BOOKING_FIELDS;
+      try {
+        const text = await callAI(prompt, true);
+        const jsonMatch = text.match(/\[[\s\S]*\]/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          fields = sanitizeBookingFormFields(parsed);
+        }
+      } catch (err) {
+        console.warn('AI booking form generation failed, using fallback:', err.message);
       }
-    } catch (err) {
-      console.warn('AI booking form generation failed, using fallback:', err.message);
+
+      updates.bookingFormFields = fields;
+      updates.bookingFormGeneratedAt = new Date().toISOString();
     }
 
-    await nicheRef.set({
-      nicheSlug: cleanSlug,
-      bookingFormFields: fields,
-      bookingFormGeneratedAt: new Date().toISOString()
-    }, { merge: true });
+    let catalogTemplate = existingData.bookingCatalogTemplate || GENERIC_FALLBACK_CATALOG_TEMPLATE;
+    if (!hasCachedCatalog) {
+      const catalogPrompt = `You are a Kenyan hospitality & local business UX architect designing a visual "Prices, Menu & Bookable Items" catalog for a "${nicheName || cleanSlug}" business in ${locationDisplay || 'Kenya'}.
 
-    return { bookingFormFields: fields, fromCache: false };
+Business owners will use these categories and examples to list their real items, meals, rooms, or services with prices in KES and up to 3 photos per item.
+
+Examples of Kenyan niche catalogs:
+- Hotel / Restaurant: categories ["Meals & Dishes", "Drinks & Snacks", "Rooms & Suites", "Conference & Events"], unitOptions ["per plate", "per person", "per night", "per day"], sample item like "Plate of Mchele & Beans" (KES 250, per plate).
+- Guesthouse: categories ["Standard Rooms", "Deluxe & Family Rooms", "Meals & Breakfast", "Airport / Town Transfers"], unitOptions ["per night", "per plate", "per trip"], sample item like "Standard Single Room" (KES 2500, per night).
+
+Generate the ideal template for "${nicheName || cleanSlug}" in Kenya:
+1. sectionTitle: Clean customer-facing heading (e.g. "Menu, Rooms & Pricing" or "Services & Rates", max 5 words).
+2. itemLabel: What a single entry is called (e.g. "Dish / Room", "Room Type", "Service / Package").
+3. categories: 3 to 5 clear categories customers browse for this niche.
+4. unitOptions: 3 to 6 Kenyan price units relevant to this niche (e.g. "per plate", "per night", "per session", "per hour", "per person", "flat rate").
+5. sampleItems: 2 to 4 realistic Kenyan example items with realistic KES prices.
+6. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.
+
+Output ONLY valid JSON object:
+{
+  "sectionTitle": "...",
+  "itemLabel": "...",
+  "categories": ["..."],
+  "unitOptions": ["..."],
+  "sampleItems": [
+    {
+      "category": "...",
+      "name": "...",
+      "suggestedPriceKES": 500,
+      "priceUnit": "...",
+      "description": "..."
+    }
+  ]
+}`;
+
+      catalogTemplate = GENERIC_FALLBACK_CATALOG_TEMPLATE;
+      try {
+        const catText = await callAI(catalogPrompt, true);
+        const catMatch = catText.match(/\{[\s\S]*\}/);
+        if (catMatch) {
+          const parsedCat = JSON.parse(catMatch[0]);
+          catalogTemplate = sanitizeCatalogTemplate(parsedCat);
+        }
+      } catch (err) {
+        console.warn('AI booking catalog template generation failed, using fallback:', err.message);
+      }
+
+      updates.bookingCatalogTemplate = catalogTemplate;
+      updates.bookingCatalogGeneratedAt = new Date().toISOString();
+    }
+
+    await nicheRef.set(updates, { merge: true });
+
+    return {
+      bookingFormFields: fields,
+      bookingCatalogTemplate: catalogTemplate,
+      fromCache: hasCachedFields && hasCachedCatalog
+    };
   }
 
-  // ============================================
-  // 26. AI: GET OR GENERATE BOOKING FORM FIELDS
-  // ============================================
   const getOrGenerateBookingForm = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
     if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
 
@@ -590,13 +883,91 @@ Output ONLY valid JSON array:
     }
   });
 
-  // ============================================
-  // 27. PUBLIC: GET SIGNED MATH CAPTCHA CHALLENGE
-  // ============================================
+  const saveListingBookingItems = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
+
+    const {
+      targetType = 'listing',
+      directoryId,
+      listingId,
+      businessId,
+      bookingItems,
+      bookingPageIntro,
+      bookingsEnabled
+    } = data || {};
+
+    const loaded = await loadTargetDocument({ targetType, directoryId, listingId, businessId });
+    if (!loaded || !loaded.target) {
+      throw new functions.https.HttpsError('not-found', 'Listing not found.');
+    }
+
+    if (
+      !isAdmin(context) &&
+      loaded.target.ownerUid !== context.auth.uid &&
+      !(loaded.target.coOwnerUids || []).includes(context.auth.uid)
+    ) {
+      throw new functions.https.HttpsError('permission-denied', 'You do not own this listing.');
+    }
+
+    const cleanItems = sanitizeOwnerBookingItems(bookingItems || []);
+    const cleanIntro = bookingPageIntro !== undefined
+      ? String(bookingPageIntro || '').trim().slice(0, 240)
+      : (loaded.target.bookingPageIntro || '');
+    const nextEnabled = typeof bookingsEnabled === 'boolean'
+      ? bookingsEnabled
+      : Boolean(loaded.target.bookingsEnabled);
+
+    const nowIso = new Date().toISOString();
+
+    if (loaded.targetType === 'business') {
+      await loaded.docRef.update({
+        bookingItems: cleanItems,
+        bookingPageIntro: cleanIntro,
+        bookingsEnabled: nextEnabled,
+        bookingCatalogUpdatedAt: nowIso,
+        lastEditedAt: nowIso
+      });
+    } else {
+      const updatedListings = [...loaded.listings];
+      updatedListings[loaded.listingIndex] = {
+        ...loaded.target,
+        bookingItems: cleanItems,
+        bookingPageIntro: cleanIntro,
+        bookingsEnabled: nextEnabled,
+        bookingCatalogUpdatedAt: nowIso,
+        lastEditedAt: nowIso
+      };
+      await loaded.docRef.update({ listings: updatedListings, lastEditedAt: nowIso });
+    }
+
+    let formRes = {
+      bookingFormFields: GENERIC_FALLBACK_BOOKING_FIELDS,
+      bookingCatalogTemplate: GENERIC_FALLBACK_CATALOG_TEMPLATE
+    };
+    if (nextEnabled && loaded.nicheSlug) {
+      formRes = await generateAndPersistBookingForm({
+        nicheSlug: loaded.nicheSlug,
+        nicheName: loaded.nicheDisplay,
+        locationDisplay: loaded.locationDisplay,
+        forceRegenerate: false
+      });
+    }
+
+    return {
+      success: true,
+      itemCount: cleanItems.length,
+      bookingItems: cleanItems,
+      bookingPageIntro: cleanIntro,
+      bookingsEnabled: nextEnabled,
+      bookingFormFields: formRes.bookingFormFields,
+      bookingCatalogTemplate: formRes.bookingCatalogTemplate
+    };
+  });
+
   const getBookingChallenge = functions.https.onRequest((req, res) => {
     cors(req, res, () => {
-      const a = Math.floor(Math.random() * 8) + 2; // 2..9
-      const b = Math.floor(Math.random() * 9) + 1; // 1..9
+      const a = Math.floor(Math.random() * 8) + 2;
+      const b = Math.floor(Math.random() * 9) + 1;
       const ts = Date.now();
       const nonce = crypto.randomBytes(6).toString('hex');
       const answer = String(a + b);
@@ -617,9 +988,6 @@ Output ONLY valid JSON array:
     });
   });
 
-  // ============================================
-  // 28. PUBLIC: SUBMIT BOOKING REQUEST (+ SMS)
-  // ============================================
   const submitBooking = functions.runWith({ timeoutSeconds: 120 }).https.onRequest((req, res) => {
     cors(req, res, async () => {
       if (req.method !== 'POST') {
@@ -638,6 +1006,7 @@ Output ONLY valid JSON array:
           customerEmail,
           notes,
           nicheAnswers,
+          selectedItems,
           challengeId,
           challengeTs,
           challengeToken,
@@ -645,7 +1014,6 @@ Output ONLY valid JSON array:
           honeypot
         } = body;
 
-        // 1. Honeypot & Bot Timing Checks
         if (honeypot && String(honeypot).trim() !== '') {
           return res.status(400).json({ success: false, error: 'Invalid submission.' });
         }
@@ -672,7 +1040,6 @@ Output ONLY valid JSON array:
           return res.status(400).json({ success: false, error: 'Incorrect math answer. Please check and try again.' });
         }
 
-        // 2. Validate Universal Fields
         const cleanName = String(customerName || '').trim();
         if (cleanName.length < 2 || cleanName.length > 80) {
           return res.status(400).json({ success: false, error: 'Please enter your full name.' });
@@ -693,7 +1060,6 @@ Output ONLY valid JSON array:
 
         const cleanNotes = String(notes || '').trim().slice(0, 500);
 
-        // 3. Load & Verify Target Listing / Business
         const loaded = await loadTargetDocument({ targetType, directoryId, listingId, businessId });
         if (!loaded || !loaded.target) {
           return res.status(404).json({ success: false, error: 'Business listing not found.' });
@@ -710,7 +1076,6 @@ Output ONLY valid JSON array:
           return res.status(403).json({ success: false, error: 'Bookings are temporarily unavailable for this listing.' });
         }
 
-        // 4. Rate Limit: 1 booking per IP per listing per 10 mins
         const rawIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
         const ipHash = crypto.createHash('sha256').update(rawIp).digest('hex').slice(0, 20);
         const limitDocId = `${ipHash}_${loaded.targetKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -728,7 +1093,6 @@ Output ONLY valid JSON array:
           }
         }
 
-        // 5. Load & Validate Niche Booking Fields
         let formFields = GENERIC_FALLBACK_BOOKING_FIELDS;
         if (loaded.nicheSlug) {
           const nfDoc = await db.collection('nicheFields').doc(loaded.nicheSlug).get();
@@ -782,12 +1146,55 @@ Output ONLY valid JSON array:
           });
         }
 
-        // 6. Save Booking Document
+        // Validate selected catalog items strictly against server-stored bookingItems
+        const catalogMap = new Map();
+        if (Array.isArray(target.bookingItems)) {
+          for (const catItem of target.bookingItems) {
+            if (catItem && catItem.id && catItem.available !== false) {
+              catalogMap.set(String(catItem.id), catItem);
+            }
+          }
+        }
+
+        const validatedItems = [];
+        let estimatedTotalKES = 0;
+        if (Array.isArray(selectedItems) && selectedItems.length > 0) {
+          const seenSelected = new Set();
+          for (const entry of selectedItems.slice(0, 20)) {
+            if (!entry || typeof entry !== 'object') continue;
+            const itemId = String(entry.id || '').trim();
+            if (!itemId || seenSelected.has(itemId)) continue;
+            const serverItem = catalogMap.get(itemId);
+            if (!serverItem) {
+              return res.status(400).json({
+                success: false,
+                error: 'One of the selected items is no longer available. Please refresh the page and try again.'
+              });
+            }
+            seenSelected.add(itemId);
+            const qty = Math.min(99, Math.max(1, Math.floor(Number(entry.quantity) || 1)));
+            const unitPrice = roundMoney(serverItem.priceKES || 0);
+            const lineTotal = roundMoney(unitPrice * qty);
+            estimatedTotalKES = roundMoney(estimatedTotalKES + lineTotal);
+
+            validatedItems.push({
+              id: serverItem.id,
+              name: serverItem.name,
+              category: serverItem.category || 'General',
+              priceKES: unitPrice,
+              priceUnit: serverItem.priceUnit || 'per item',
+              quantity: qty,
+              lineTotalKES: lineTotal,
+              photo: Array.isArray(serverItem.photos) && serverItem.photos[0] ? serverItem.photos[0].src : ''
+            });
+          }
+        }
+
         const now = new Date();
         const nowIso = now.toISOString();
         const randNum = Math.floor(1000 + Math.random() * 9000);
         const bookingRef = `BK-${now.getFullYear()}-${randNum}`;
-        const summaryLine = buildBookingSummary(formFields, sanitizedAnswers);
+        const summaryLine = buildBookingSummary(formFields, sanitizedAnswers, validatedItems, estimatedTotalKES);
         const ownerPhoneObj = normalizeKenyaPhone(target.phone || target.whatsapp || '');
 
         const bookingDocData = {
@@ -809,6 +1216,8 @@ Output ONLY valid JSON array:
           customerEmail: cleanEmail,
           notes: cleanNotes,
           nicheAnswers: sanitizedAnswers,
+          selectedItems: validatedItems,
+          estimatedTotalKES,
           formSchemaSnapshot: formFields,
           summaryLine,
           status: 'pending',
@@ -821,7 +1230,6 @@ Output ONLY valid JSON array:
         const createdBookingRef = await db.collection('bookings').add(bookingDocData);
         await limitRef.set({ lastBookingAtMs: nowMs, updatedAt: nowIso });
 
-        // 7. Send Owner SMS via Wallet Deduction
         let smsResult = { sent: false, status: 'no_owner_phone' };
         if (ownerPhoneObj) {
           const shortOwnerName = toGsm7(cleanName).slice(0, 24);
@@ -851,6 +1259,8 @@ Output ONLY valid JSON array:
           success: true,
           bookingId: createdBookingRef.id,
           bookingRef,
+          selectedItems: validatedItems,
+          estimatedTotalKES,
           smsSentToOwner: smsResult.sent,
           smsStatus: smsResult.status,
           businessName: target.name || 'this business',
@@ -865,9 +1275,6 @@ Output ONLY valid JSON array:
     });
   });
 
-  // ============================================
-  // 29. OWNER: TOGGLE BOOKINGS ENABLED (+ AI FORM CHECK)
-  // ============================================
   const toggleListingBookings = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
     if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
 
@@ -902,7 +1309,11 @@ Output ONLY valid JSON array:
       await loaded.docRef.update({ listings: updatedListings, lastEditedAt: nowIso });
     }
 
-    let formRes = { bookingFormFields: GENERIC_FALLBACK_BOOKING_FIELDS, fromCache: true };
+    let formRes = {
+      bookingFormFields: GENERIC_FALLBACK_BOOKING_FIELDS,
+      bookingCatalogTemplate: GENERIC_FALLBACK_CATALOG_TEMPLATE,
+      fromCache: true
+    };
     if (enabled && loaded.nicheSlug) {
       formRes = await generateAndPersistBookingForm({
         nicheSlug: loaded.nicheSlug,
@@ -915,13 +1326,11 @@ Output ONLY valid JSON array:
     return {
       success: true,
       bookingsEnabled: enabled,
-      bookingFormFields: formRes.bookingFormFields
+      bookingFormFields: formRes.bookingFormFields,
+      bookingCatalogTemplate: formRes.bookingCatalogTemplate
     };
   });
 
-  // ============================================
-  // 30. OWNER: RESPOND TO BOOKING (CONFIRM / DECLINE / COMPLETE)
-  // ============================================
   const ownerRespondBooking = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
     if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
 
@@ -955,9 +1364,8 @@ Output ONLY valid JSON array:
     let smsSent = false;
 
     if (!skipSms) {
-      const { apiKey, username } = getATConfig(functions);
-      if (apiKey && username) {
-        // Check wallet before proceeding so UI can offer Top Up / WhatsApp fallback / Skip SMS
+      const cfg = getSmsConfig(functions);
+      if (cfg.configured) {
         const wDoc = await db.collection('wallets').doc(b.ownerUid).get();
         const wBal = wDoc.exists ? roundMoney(wDoc.data().balanceKES) : 0;
         const smsPrice = wDoc.exists && Number(wDoc.data().smsPriceKES) > 0
@@ -1017,9 +1425,6 @@ Output ONLY valid JSON array:
     };
   });
 
-  // ============================================
-  // 31. OWNER: SUBMIT WALLET TOP-UP REQUEST (MANUAL M-PESA)
-  // ============================================
   const submitWalletTopUp = functions.https.onCall(async (data, context) => {
     if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
 
@@ -1037,7 +1442,6 @@ Output ONLY valid JSON array:
     const ownerUid = context.auth.uid;
     const ownerEmail = (context.auth.token && context.auth.token.email) || '';
 
-    // Ensure wallet doc exists
     const walletRef = db.collection('wallets').doc(ownerUid);
     const walletDoc = await walletRef.get();
     if (!walletDoc.exists) {
@@ -1076,9 +1480,6 @@ Output ONLY valid JSON array:
     };
   });
 
-  // ============================================
-  // 32. ADMIN: GET WALLET TOP-UPS & WALLETS
-  // ============================================
   const adminGetWalletTopUps = functions.https.onCall(async (data, context) => {
     if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
@@ -1110,9 +1511,6 @@ Output ONLY valid JSON array:
     return { success: true, requests, wallets };
   });
 
-  // ============================================
-  // 33. ADMIN: APPROVE OR REJECT WALLET TOP-UP
-  // ============================================
   const adminHandleWalletTopUp = functions.https.onCall(async (data, context) => {
     if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
@@ -1197,9 +1595,6 @@ Output ONLY valid JSON array:
     return { success: true, status: 'approved', balanceKES: newBalance };
   });
 
-  // ============================================
-  // 34. ADMIN: MANUAL WALLET CREDIT / DEBIT / SMS PRICE
-  // ============================================
   const adminAdjustWallet = functions.https.onCall(async (data, context) => {
     if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
@@ -1267,9 +1662,6 @@ Output ONLY valid JSON array:
     return { success: true, balanceKES: finalBal };
   });
 
-  // ============================================
-  // 35. ADMIN: GET ALL BOOKINGS
-  // ============================================
   const adminGetBookings = functions.https.onCall(async (data, context) => {
     if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
@@ -1279,9 +1671,6 @@ Output ONLY valid JSON array:
     return { success: true, bookings };
   });
 
-  // ============================================
-  // 36. ADMIN: CANCEL BOOKING
-  // ============================================
   const adminCancelBooking = functions.https.onCall(async (data, context) => {
     if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
@@ -1302,9 +1691,6 @@ Output ONLY valid JSON array:
     return { success: true };
   });
 
-  // ============================================
-  // 37. ADMIN: RESEND BOOKING SMS
-  // ============================================
   const adminResendBookingSms = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
     if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
@@ -1361,6 +1747,7 @@ Output ONLY valid JSON array:
 
   return {
     getOrGenerateBookingForm,
+    saveListingBookingItems,
     getBookingChallenge,
     submitBooking,
     toggleListingBookings,
