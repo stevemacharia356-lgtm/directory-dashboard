@@ -1,7 +1,7 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V3.9 (CURRENT STATE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V4.0 (CURRENT STATE)
 
 PROJECT OVERVIEW
-Vanilla JS mobile-friendly dashboard for managing directory listings and business pages. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
+Vanilla JS mobile-friendly dashboard for managing directory listings, standalone business pages, claims, payments, bookings, and SMS wallets. Connects to same Firestore and Storage as the engine. Deployed to admin-dashboard-dc821.web.app. Public site at kedirectory.co.ke.
 
 STACK
 Vanilla HTML/CSS/JS + Firebase SDK (Auth, Firestore, Storage, Functions) + Firebase Hosting
@@ -11,23 +11,26 @@ admin-dashboard-dc821.web.app
 
 TABS
 Directories — Manage directory pages (create, edit, publish, delete, plus quick Price & Position controls per listing)
-Business Pages — Manage standalone business pages (create, edit, publish, delete)
+Business Pages — Manage standalone business pages (create, edit, publish, delete, plus Bookings Enabled toggle)
 Claims — Two sub-tabs: Pending Claims (review & approve/reject) and Claimed Listings (All / Active / Locked / Has Draft filters, quick Position, Price, Edit/Manage, and Lock/Unlock)
-Payments — Review owner payment notifications, preview pending drafts (`View Draft`), approve & unlock (1 year + applies draft through AI pipeline), reject (keeps draft), and view Payment History
+Payments — Review owner annual subscription payment notifications, preview pending drafts (`View Draft`), approve & unlock (1 year + applies draft through AI pipeline), reject (keeps draft), and view Payment History
+Bookings — Bookings Overview across all listings (`js/bookings.js`): status pills, search by customer/phone/ref/business, filter by business, dynamic niche answers, `[Resend Owner SMS]`, `[Resend Customer SMS]`, `[Cancel Booking]`
+SMS Wallets — Wallet Top-Ups & Owner Wallets (`js/wallet.js`): approve/reject M-Pesa wallet top-ups, credit/debit any owner wallet, set custom `smsPriceKES`, and inspect each owner's M-Pesa-style `walletTransactions` usage statement
 Build Status — Trigger builds, view deployment status
 
 DYNAMIC NICHES (UNLIMITED) & FIRESTORE PERSISTENCE
 Niche type is a text input. Type ANY business type.
-AI generates the correct form fields automatically via `getNicheFields`, layout via `generateNicheLayout`, and photo gallery categories via `getNicheGalleryCategories`.
-Custom Niche Persistence: Field definitions, layouts, AND `galleryCategories` are saved to Firestore (`nicheFields/{nicheSlug}`) so they NEVER regenerate later.
+AI generates the correct form fields automatically via `getNicheFields`, layout via `generateNicheLayout`, photo gallery categories via `getNicheGalleryCategories`, AND customer booking form fields via `getOrGenerateBookingForm`.
+Custom Niche Persistence: Field definitions, layouts, `galleryCategories`, AND `bookingFormFields` are saved to Firestore (`nicheFields/{nicheSlug}`) so they NEVER regenerate later unless Admin explicitly clicks `[Regenerate Booking Form]`.
 `js/form-engine.js` contains NO hardcoded niche arrays. It reads fields purely from `nicheFields/{nicheSlug}` (Firestore-first), identical to the Owner Dashboard and the Engine.
 
-AI LAYOUT ENGINE (V1.8)
-The Dashboard generates TWO things for every custom niche on creation:
+AI LAYOUT ENGINE (V1.8 / V4.0)
+The Dashboard generates THREE things for every custom niche on creation:
 Fields: Data inputs via `getNicheFields`.
 Layout: UI blueprint (`directoryCard`, `listingPage`) via `generateNicheLayout`.
-Both are saved to Firestore (`nicheFields/{nicheSlug}`).
-Additionally, `getNicheGalleryCategories` generates and persists `galleryCategories` (4-6 tailored photo categories per niche) on demand.
+Booking Form Fields: Customer booking inputs (`bookingFormFields`, 1–6 niche-specific questions, sanitized on server, generic `[Preferred Date, Preferred Time]` fallback) via `getOrGenerateBookingForm`.
+All are saved to Firestore (`nicheFields/{nicheSlug}`).
+Additionally, `getNicheGalleryCategories` generates and persists `galleryCategories` (4–6 tailored photo categories per niche) on demand.
 
 AI ENGINE SYSTEM (V2.2) — DEEPSEEK PRIMARY + GEMINI FALLBACK
 Primary AI: DeepSeek (Handles 99% of requests). Cheaper, Context Caching, better reasoning.
@@ -44,11 +47,17 @@ Pure AI Reasoning: The Homepage chatbot sends the ENTIRE JSON index to DeepSeek 
 Conversation Memory: The ChatWidget sends the last 5 messages (`chatHistory`) to the backend.
 Clickable Links: The AI outputs HTML `<a>` tags for phone numbers (`tel:`), WhatsApp (`wa.me`), and business pages.
 
-SECURITY & OWNER PREPARATION (V3.6)
+SECURITY & OWNER PREPARATION (V3.6 / V4.0)
 Custom Admin Claims: Admin identified via custom claim (`admin: true`).
 Admin UID (fixed in both `firestore.rules` and `functions/index.js`): `HeFAnMcMYmezlygWylwOSga7OEv1`
 Admin Email: `stevemacharia356@gmail.com`
-Firestore Rules: `isAdmin()` is claim-based (`request.auth.token.admin == true`) with UID fallback. `claims` and `paymentRequests` are locked down (`paymentRequests` allows `create: if false`, `read` by `isAdmin()` or owning `ownerUid`, `update, delete` by `isAdmin()`).
+Firestore Rules:
+- `isAdmin()` is claim-based (`request.auth.token.admin == true`) with UID fallback.
+- `claims` and `paymentRequests` are locked down (`paymentRequests` allows `create: if false`, `read` by `isAdmin()` or owning `ownerUid`, `update, delete` by `isAdmin()`).
+- `wallets/{ownerUid}` & `walletTransactions/{txId}`: `read` by `isAdmin()` or owning `ownerUid`, `write: if false` (all credits, debits, and refunds happen exclusively via Cloud Functions in atomic transactions).
+- `walletTopUpRequests/{requestId}`: `create: if false`, `read` by `isAdmin()` or owning `ownerUid`, `update, delete` by `isAdmin()`.
+- `bookings/{bookingId}`: `create: if false`, `read` by `isAdmin()` or owning `ownerUid` (protects customer PII), `update, delete` by `isAdmin()`.
+- `bookingRateLimits/{limitId}`: `allow read, write: if false` (server-only).
 Storage Rules: bucket-level `allow read: if true`; `isAdmin()` write is claim-based + UID fallback.
 Cloud Functions (Claims):
 `adminGetClaims`, `adminApproveClaim` (sets `actionsLocked: null` so Day 15 auto-locks), `setAdminClaim`.
@@ -86,38 +95,58 @@ Automatic Chaining:
 - Standalone `sanitizeOwnerStory` callable is also exported (`functions/index.js`).
 - `generateBusinessSummary`, `generateFAQs`, `generateBlog`, and `askDirectoryAssistant` (with phone-number regex stripping when `gated === true`) all use `ownerStory` for authentic E-E-A-T context.
 
-OWNER EDIT SYSTEM (V3.8)
-`sanitizeOwnerInput` (Typo Catcher) + `runOwnerUpdatePipeline` (Smart AI Orchestrator + Draft Mode + Live Page Cover + Automatic Story Cleanup).
+BOOKING & SMS WALLET SYSTEM (V4.0 — Phase E)
+Architecture (`functions/booking-wallet.js`):
+- **One Shared Wallet Per Owner (`wallets/{ownerUid}`):** Stores `balanceKES` (default `0.00`), `smsPriceKES` (default `1.00`), `smsSentThisMonth`, `monthKey`, and `lowWalletAlertSent`.
+- **Immutable Ledger (`walletTransactions/{txId}`):** M-Pesa-style usage statement recording every credit, SMS deduction, admin bonus/adjustment, and automatic failure refund.
+- **Bookings Collection (`bookings/{bookingId}`):** Top-level collection supporting both directory listings (`targetType: "listing"`) and standalone business pages (`targetType: "business"`). Keeps `directories/{dirId}` unbloated.
+- **Manual M-Pesa Wallet Top-Ups (`walletTopUpRequests/{requestId}`):** Zero-API M-Pesa flow (`0741 986 556`, Steve Macharia) → owner clicks "I have paid — Top Up Wallet" (`submitWalletTopUp`) → Admin approves (`adminHandleWalletTopUp`). Admin can also gift free starter credits or adjust SMS prices via `adminAdjustWallet`.
+- **Multi-Provider SMS Engine (`sendSmsViaProvider`):**
+  - **TalkSasa (Active Cloud Production):** `https://bulksms.talksasa.com/api/v3/sms/send`, generic Sender ID **`TALK-SASA`** (delivered cleanly to both Safaricom & Airtel with zero DND blacklisting; `KES 0.35/SMS` cost vs `KES 1.00/SMS` billed = `KES 0.65` margin). Sends token via Bearer header, JSON body, and query string for proxy resilience.
+  - **TextBee (Backup):** Android SIM gateway (`https://api.textbee.dev/api/v1/gateway/send-sms`) with Dual-SIM `simSlotIndex` (`0` = SIM 1, `1` = SIM 2).
+  - **Africa's Talking (Backup):** Sandbox/Live REST API support (ready for future branded `KEDIRECT` Transactional Sender ID upgrade).
+- **Margin & Atomic Safety:** Strict GSM-7 sanitization + 160-char cap (prevents 70-char Unicode double-charges); atomic `runTransaction` deduction before sending + automatic compensating credit refund if provider fails; single Low-Wallet SMS alert when `< KES 5.00` (if `balanceKES >= smsPriceKES`); no paid SMS sent at KES 0 (dashboard banner + free WhatsApp fallback instead).
+- **Anti-Abuse:** HMAC-SHA256 signed math challenge (`getBookingChallenge`), hidden honeypot, 2s min fill time, IP 10-min rate limit (`bookingRateLimits`), Kenya `07xx`/`01xx` phone normalization, EAT date validation, and server-side Standing Gate (`isListingLocked`).
+- **AI Chat Independence:** AI Chat Assistant (`askDirectoryAssistant`) remains 100% free/included and is NOT gated behind SMS wallet balance.
+
+OWNER EDIT SYSTEM (V3.8 / V4.0)
+`sanitizeOwnerInput` (Typo Catcher) + `runOwnerUpdatePipeline` (Smart AI Orchestrator + Draft Mode + Live Page Cover + Automatic Story Cleanup) + `toggleListingBookings` (Dedicated Booking ON/OFF + AI form generator).
 AI-triggering fields: `name`, `summary`, `phone`, `phoneDisplay`, `whatsapp`, `directions`, `hours`, `nicheSpecific`, `ownerStory`.
 Non-AI fields: `email`, `website`, `socialLinks`, `gallery`, `thumbnail`, `thumbnailAlt` (saved without consuming AI quota).
 Quota: 5 AI runs/month per listing (resets 1st of every month).
 
-ADMIN LISTING & DIRECTORY CONTROLS (V3.8)
-`js/listings.js`, `js/directories.js`, `js/claims.js`, `js/payments.js` (complete management suite for listings, positions, prices, claims, payments, and drafts).
+ADMIN LISTING & DIRECTORY CONTROLS (V3.8 / V4.0)
+`js/listings.js`, `js/directories.js`, `js/claims.js`, `js/payments.js`, `js/bookings.js`, `js/wallet.js`, `js/business.js` (complete management suite for listings, positions, prices, claims, payments, drafts, bookings, booking form regeneration, and owner SMS wallets).
 
 AI ASSISTANT (V3.9 - CONVERSATIONAL + HOMEPAGE INTENT TRAINING)
 `askDirectoryAssistant`: Listing, Directory (Director Rule first 3), and Homepage modes (upgraded in V3.9 for diverse visitor intents), plus `gated` boolean parameter (V3.5.1) to block contact info on locked listings.
 
-CLOUD FUNCTIONS (25 TOTAL)
-All 25 functions deployed and stable on Node.js 22 runtime.
+CLOUD FUNCTIONS (37 TOTAL)
+All 37 functions deployed and stable on Node.js 22 runtime:
+- 25 core functions in `functions/index.js` (untouched)
+- 12 Booking & Wallet functions in `functions/booking-wallet.js`:
+  `getOrGenerateBookingForm`, `getBookingChallenge`, `submitBooking`, `toggleListingBookings`, `ownerRespondBooking`, `submitWalletTopUp`, `adminGetWalletTopUps`, `adminHandleWalletTopUp`, `adminAdjustWallet`, `adminGetBookings`, `adminCancelBooking`, `adminResendBookingSms`.
 
 FOLDER STRUCTURE
 directory-dashboard/
 ├── index.html — Login page
-├── dashboard.html — Main dashboard (Directories, Business Pages, Claims, Payments, Build Status)
+├── dashboard.html — Main dashboard (Directories, Business Pages, Claims, Payments, Bookings, SMS Wallets, Build Status)
 ├── css/styles.css — Dashboard styles
 ├── js/firebase-config.js — Firebase initialization
 ├── js/auth.js — Auth state
 ├── js/utils.js — Slug generation, validation
-├── js/form-engine.js — renderNicheForm + AI field helpers
+├── js/form-engine.js — renderNicheForm + AI field & booking form helpers
 ├── js/image-upload.js — Direct upload with compression (Admin thumbnail path)
 ├── js/directories.js — Directory management + quick Position & Price controls
-├── js/listings.js — Listing form; deep-copy save; `annualPriceKES`, `directoryPosition`, Standing, Draft & read-only Owner Story
-├── js/business.js — Business pages
+├── js/listings.js — Listing form; deep-copy save; `annualPriceKES`, `directoryPosition`, Standing, Draft, Bookings/Wallet summary & read-only Owner Story
+├── js/business.js — Business pages + `bookingsEnabled` toggle
 ├── js/publish.js — Publish button
 ├── js/claims.js — Pending Claims + Claimed Listings sub-tabs
 ├── js/payments.js — Payments tab
-├── functions/index.js — 25 Cloud Functions
+├── js/bookings.js — Bookings Overview tab
+├── js/wallet.js — SMS Wallets, Top-Ups, Adjustments & Statement viewer tab
+├── functions/index.js — 25 Core Cloud Functions + exports `booking-wallet.js`
+├── functions/booking-wallet.js — 12 Booking, AI Booking Form, Wallet, Statement & Multi-Provider SMS Cloud Functions
 ├── functions/serviceAccountImages.json — Private key for `kedirectory-images` (gitignored!)
 ├── firebase.json — Hosting + Firestore + Storage rules config
 ├── firestore.rules — Security rules
@@ -126,7 +155,8 @@ directory-dashboard/
 
 OPERATIONAL NOTES
 Deploy timeout on flaky/IPv6 networks: run `set NODE_OPTIONS=--dns-result-order=ipv4first` before deploying.
-Functions discovery timeout: run `set FUNCTIONS_DISCOVERY_TIMEOUT=30` before `firebase deploy --only functions[:name]`.
+Functions discovery timeout: run `set FUNCTIONS_DISCOVERY_TIMEOUT=60` before `firebase deploy --only functions[:name]`.
+Firebase Functions CLI skips unchanged code hashes even after `functions:config:set`; touch a comment in `functions/booking-wallet.js` (or deploy target functions) whenever updating runtime config keys.
 Storage deploy: use `firebase deploy --only storage`.
 
 CONTACT
