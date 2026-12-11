@@ -1,4 +1,4 @@
-// v2.0 Visual Booking Catalog + Multi-Provider SMS Wallet
+// v2.1 Visual Booking Catalog + Optional Direct Payments + Rules + 30-Day Tracking + SMS Wallet
 const crypto = require('crypto');
 const cors = require('cors')({ origin: true });
 
@@ -9,6 +9,7 @@ const CHALLENGE_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
 const CHALLENGE_MIN_FILL_MS = 2000; // 2 seconds anti-bot minimum
 const MAX_BOOKING_ITEMS_PER_LISTING = 50;
 const MAX_PHOTOS_PER_ITEM = 3;
+const TRACKING_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 const GENERIC_FALLBACK_BOOKING_FIELDS = [
   { fieldName: 'date', label: 'Preferred Date', inputType: 'date', required: true, options: [], min: null, max: null },
@@ -28,6 +29,11 @@ const GENERIC_FALLBACK_CATALOG_TEMPLATE = {
       priceUnit: 'per service',
       description: 'Core service package tailored to customer needs.'
     }
+  ],
+  suggestedRules: [
+    'Please wait for our confirmation message before travelling.',
+    'Notify us early if you need to reschedule or cancel.',
+    'Payment can be made after confirmation or upon arrival.'
   ]
 };
 
@@ -80,6 +86,13 @@ function getSmsConfig(functions) {
 function getChallengeSecret(functions, adminUid) {
   const cfg = (functions.config && functions.config().booking) || {};
   return process.env.BOOKING_CAPTCHA_SECRET || cfg.secret || `${adminUid}_kedirectory_booking_2026`;
+}
+
+function signBookingTrackingToken(secret, bookingId, bookingRef) {
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`track|${bookingId}|${bookingRef}`)
+    .digest('hex');
 }
 
 function toGsm7(str) {
@@ -468,7 +481,7 @@ async function triggerLowWalletAlertIfEligible({ db, functions, ownerUid, ownerP
 }
 
 // ============================================
-// BOOKING FORM & CATALOG AI SANITIZERS
+// BOOKING FORM, CATALOG, PAYMENT & RULES SANITIZERS
 // ============================================
 function sanitizeBookingFormFields(rawFields) {
   if (!Array.isArray(rawFields)) return GENERIC_FALLBACK_BOOKING_FIELDS;
@@ -568,12 +581,17 @@ function sanitizeCatalogTemplate(raw) {
     }
   }
 
+  const suggestedRules = Array.isArray(raw.suggestedRules)
+    ? raw.suggestedRules.map(r => String(r || '').trim().slice(0, 160)).filter(Boolean).slice(0, 6)
+    : [];
+
   return {
     sectionTitle,
     itemLabel,
     categories: categories.length > 0 ? categories : GENERIC_FALLBACK_CATALOG_TEMPLATE.categories,
     unitOptions: unitOptions.length > 0 ? unitOptions : GENERIC_FALLBACK_CATALOG_TEMPLATE.unitOptions,
-    sampleItems: sampleItems.length > 0 ? sampleItems : GENERIC_FALLBACK_CATALOG_TEMPLATE.sampleItems
+    sampleItems: sampleItems.length > 0 ? sampleItems : GENERIC_FALLBACK_CATALOG_TEMPLATE.sampleItems,
+    suggestedRules: suggestedRules.length > 0 ? suggestedRules : GENERIC_FALLBACK_CATALOG_TEMPLATE.suggestedRules
   };
 }
 
@@ -630,6 +648,45 @@ function sanitizeOwnerBookingItems(rawItems) {
   }
 
   return clean;
+}
+
+function sanitizeOwnerPaymentConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    acceptsPayOnArrival: src.acceptsPayOnArrival !== false,
+    acceptsPayAfterConfirm: src.acceptsPayAfterConfirm !== false,
+    acceptsPayBefore: src.acceptsPayBefore !== false,
+    paybillNumber: String(src.paybillNumber || '').trim().slice(0, 30),
+    paybillAccount: String(src.paybillAccount || '').trim().slice(0, 60),
+    tillNumber: String(src.tillNumber || '').trim().slice(0, 30),
+    mpesaPhone: String(src.mpesaPhone || '').trim().slice(0, 30),
+    accountName: String(src.accountName || '').trim().slice(0, 80),
+    paymentNote: String(src.paymentNote || '').trim().slice(0, 240)
+  };
+}
+
+function sanitizeOwnerBookingRules(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const customRules = Array.isArray(src.customRules)
+    ? src.customRules.map(r => String(r || '').trim().slice(0, 180)).filter(Boolean).slice(0, 12)
+    : [];
+
+  return {
+    advanceNotice: String(src.advanceNotice || '').trim().slice(0, 80),
+    serviceMode: String(src.serviceMode || '').trim().slice(0, 80),
+    cancellationPolicy: String(src.cancellationPolicy || '').trim().slice(0, 180),
+    customRules
+  };
+}
+
+function hasAnyRulesConfigured(rulesCfg) {
+  if (!rulesCfg || typeof rulesCfg !== 'object') return false;
+  return Boolean(
+    rulesCfg.advanceNotice ||
+    rulesCfg.serviceMode ||
+    rulesCfg.cancellationPolicy ||
+    (Array.isArray(rulesCfg.customRules) && rulesCfg.customRules.length > 0)
+  );
 }
 
 function buildBookingSummary(formFields, nicheAnswers, selectedItems = [], estimatedTotalKES = 0) {
@@ -738,7 +795,12 @@ module.exports = function createBookingWalletFunctions({
     const existingData = nicheDoc.exists ? nicheDoc.data() : {};
 
     const hasCachedFields = !forceRegenerate && Array.isArray(existingData.bookingFormFields) && existingData.bookingFormFields.length > 0;
-    const hasCachedCatalog = !forceRegenerate && existingData.bookingCatalogTemplate && Array.isArray(existingData.bookingCatalogTemplate.categories) && existingData.bookingCatalogTemplate.categories.length > 0;
+    const hasCachedCatalog = !forceRegenerate
+      && existingData.bookingCatalogTemplate
+      && Array.isArray(existingData.bookingCatalogTemplate.categories)
+      && existingData.bookingCatalogTemplate.categories.length > 0
+      && Array.isArray(existingData.bookingCatalogTemplate.suggestedRules)
+      && existingData.bookingCatalogTemplate.suggestedRules.length > 0;
 
     if (hasCachedFields && hasCachedCatalog) {
       return {
@@ -800,21 +862,22 @@ Output ONLY valid JSON array:
 
     let catalogTemplate = existingData.bookingCatalogTemplate || GENERIC_FALLBACK_CATALOG_TEMPLATE;
     if (!hasCachedCatalog) {
-      const catalogPrompt = `You are a Kenyan hospitality & local business UX architect designing a visual "Prices, Menu & Bookable Items" catalog for a "${nicheName || cleanSlug}" business in ${locationDisplay || 'Kenya'}.
+      const catalogPrompt = `You are a Kenyan hospitality & local business UX architect designing a visual "Prices, Menu & Bookable Items" catalog AND helpful booking rules for a "${nicheName || cleanSlug}" business in ${locationDisplay || 'Kenya'}.
 
-Business owners will use these categories and examples to list their real items, meals, rooms, or services with prices in KES and up to 3 photos per item.
+Business owners will use these categories, examples, and rule templates to list their real items, meals, rooms, or services with prices in KES and up to 3 photos per item.
 
-Examples of Kenyan niche catalogs:
-- Hotel / Restaurant: categories ["Meals & Dishes", "Drinks & Snacks", "Rooms & Suites", "Conference & Events"], unitOptions ["per plate", "per person", "per night", "per day"], sample item like "Plate of Mchele & Beans" (KES 250, per plate).
-- Guesthouse: categories ["Standard Rooms", "Deluxe & Family Rooms", "Meals & Breakfast", "Airport / Town Transfers"], unitOptions ["per night", "per plate", "per trip"], sample item like "Standard Single Room" (KES 2500, per night).
+Examples:
+- Hotel / Restaurant: categories ["Meals & Dishes", "Drinks & Snacks", "Rooms & Suites", "Conference & Events"], unitOptions ["per plate", "per person", "per night", "per day"], sample item "Plate of Mchele & Beans" (KES 250, per plate), suggestedRules ["Orders take 30-45 minutes to prepare fresh.", "Please wait for our confirmation before coming for pickup or delivery.", "Payment can be made on delivery/arrival or via M-Pesa after confirmation."].
+- Guesthouse: categories ["Standard Rooms", "Deluxe & Family Rooms", "Meals & Breakfast"], unitOptions ["per night", "per plate"], sample item "Standard Single Room" (KES 2500, per night), suggestedRules ["Check-in is from 2:00 PM and check-out is 10:00 AM.", "Original National ID or Passport is required upon arrival.", "Booking is confirmed once we verify room availability."].
 
 Generate the ideal template for "${nicheName || cleanSlug}" in Kenya:
-1. sectionTitle: Clean customer-facing heading (e.g. "Menu, Rooms & Pricing" or "Services & Rates", max 5 words).
+1. sectionTitle: Clean customer-facing heading (max 5 words).
 2. itemLabel: What a single entry is called (e.g. "Dish / Room", "Room Type", "Service / Package").
 3. categories: 3 to 5 clear categories customers browse for this niche.
-4. unitOptions: 3 to 6 Kenyan price units relevant to this niche (e.g. "per plate", "per night", "per session", "per hour", "per person", "flat rate").
+4. unitOptions: 3 to 6 Kenyan price units relevant to this niche.
 5. sampleItems: 2 to 4 realistic Kenyan example items with realistic KES prices.
-6. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.
+6. suggestedRules: 3 to 5 practical, polite Kenyan business booking rules/conditions for this niche.
+7. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.
 
 Output ONLY valid JSON object:
 {
@@ -830,7 +893,8 @@ Output ONLY valid JSON object:
       "priceUnit": "...",
       "description": "..."
     }
-  ]
+  ],
+  "suggestedRules": ["...", "..."]
 }`;
 
       catalogTemplate = GENERIC_FALLBACK_CATALOG_TEMPLATE;
@@ -893,6 +957,8 @@ Output ONLY valid JSON object:
       businessId,
       bookingItems,
       bookingPageIntro,
+      bookingPaymentConfig,
+      bookingRulesConfig,
       bookingsEnabled
     } = data || {};
 
@@ -909,10 +975,22 @@ Output ONLY valid JSON object:
       throw new functions.https.HttpsError('permission-denied', 'You do not own this listing.');
     }
 
-    const cleanItems = sanitizeOwnerBookingItems(bookingItems || []);
+    const cleanItems = bookingItems !== undefined
+      ? sanitizeOwnerBookingItems(bookingItems)
+      : sanitizeOwnerBookingItems(loaded.target.bookingItems || []);
+
     const cleanIntro = bookingPageIntro !== undefined
       ? String(bookingPageIntro || '').trim().slice(0, 240)
       : (loaded.target.bookingPageIntro || '');
+
+    const cleanPaymentCfg = bookingPaymentConfig !== undefined
+      ? sanitizeOwnerPaymentConfig(bookingPaymentConfig)
+      : sanitizeOwnerPaymentConfig(loaded.target.bookingPaymentConfig);
+
+    const cleanRulesCfg = bookingRulesConfig !== undefined
+      ? sanitizeOwnerBookingRules(bookingRulesConfig)
+      : sanitizeOwnerBookingRules(loaded.target.bookingRulesConfig);
+
     const nextEnabled = typeof bookingsEnabled === 'boolean'
       ? bookingsEnabled
       : Boolean(loaded.target.bookingsEnabled);
@@ -923,6 +1001,8 @@ Output ONLY valid JSON object:
       await loaded.docRef.update({
         bookingItems: cleanItems,
         bookingPageIntro: cleanIntro,
+        bookingPaymentConfig: cleanPaymentCfg,
+        bookingRulesConfig: cleanRulesCfg,
         bookingsEnabled: nextEnabled,
         bookingCatalogUpdatedAt: nowIso,
         lastEditedAt: nowIso
@@ -933,6 +1013,8 @@ Output ONLY valid JSON object:
         ...loaded.target,
         bookingItems: cleanItems,
         bookingPageIntro: cleanIntro,
+        bookingPaymentConfig: cleanPaymentCfg,
+        bookingRulesConfig: cleanRulesCfg,
         bookingsEnabled: nextEnabled,
         bookingCatalogUpdatedAt: nowIso,
         lastEditedAt: nowIso
@@ -958,6 +1040,8 @@ Output ONLY valid JSON object:
       itemCount: cleanItems.length,
       bookingItems: cleanItems,
       bookingPageIntro: cleanIntro,
+      bookingPaymentConfig: cleanPaymentCfg,
+      bookingRulesConfig: cleanRulesCfg,
       bookingsEnabled: nextEnabled,
       bookingFormFields: formRes.bookingFormFields,
       bookingCatalogTemplate: formRes.bookingCatalogTemplate
@@ -1007,6 +1091,9 @@ Output ONLY valid JSON object:
           notes,
           nicheAnswers,
           selectedItems,
+          paymentPreference = 'pay_on_arrival',
+          customerMpesaCode = '',
+          acceptedRules = false,
           challengeId,
           challengeTs,
           challengeToken,
@@ -1075,6 +1162,19 @@ Output ONLY valid JSON object:
         if (isListingLocked(target, new Date())) {
           return res.status(403).json({ success: false, error: 'Bookings are temporarily unavailable for this listing.' });
         }
+
+        // Check rules agreement if owner configured booking rules (payment is NEVER mandatory!)
+        const rulesCfg = sanitizeOwnerBookingRules(target.bookingRulesConfig);
+        if (hasAnyRulesConfigured(rulesCfg) && acceptedRules !== true) {
+          return res.status(400).json({
+            success: false,
+            error: 'Please tick the checkbox confirming you have read the business booking rules.'
+          });
+        }
+
+        const allowedPrefs = new Set(['pay_on_arrival', 'pay_after_confirm', 'paid_now']);
+        const cleanPayPref = allowedPrefs.has(paymentPreference) ? paymentPreference : 'pay_on_arrival';
+        const cleanMpesaCode = String(customerMpesaCode || '').trim().toUpperCase().slice(0, 40);
 
         const rawIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
         const ipHash = crypto.createHash('sha256').update(rawIp).digest('hex').slice(0, 20);
@@ -1146,7 +1246,6 @@ Output ONLY valid JSON object:
           });
         }
 
-        // Validate selected catalog items strictly against server-stored bookingItems
         const catalogMap = new Map();
         if (Array.isArray(target.bookingItems)) {
           for (const catItem of target.bookingItems) {
@@ -1192,10 +1291,13 @@ Output ONLY valid JSON object:
 
         const now = new Date();
         const nowIso = now.toISOString();
+        const expiresAtIso = new Date(nowMs + TRACKING_WINDOW_MS).toISOString();
         const randNum = Math.floor(1000 + Math.random() * 9000);
         const bookingRef = `BK-${now.getFullYear()}-${randNum}`;
         const summaryLine = buildBookingSummary(formFields, sanitizedAnswers, validatedItems, estimatedTotalKES);
         const ownerPhoneObj = normalizeKenyaPhone(target.phone || target.whatsapp || '');
+        const ownerWhatsappObj = normalizeKenyaPhone(target.whatsapp || target.phone || '');
+        const paymentCfg = sanitizeOwnerPaymentConfig(target.bookingPaymentConfig);
 
         const bookingDocData = {
           bookingRef,
@@ -1210,6 +1312,7 @@ Output ONLY valid JSON object:
           ownerUid: target.ownerUid,
           ownerPhone: ownerPhoneObj ? ownerPhoneObj.e164 : '',
           ownerPhoneDisplay: ownerPhoneObj ? ownerPhoneObj.display : (target.phoneDisplay || target.phone || ''),
+          ownerWhatsapp: ownerWhatsappObj ? ownerWhatsappObj.e164 : '',
           customerName: cleanName,
           customerPhone: phoneObj.e164,
           customerPhoneDisplay: phoneObj.display,
@@ -1218,6 +1321,10 @@ Output ONLY valid JSON object:
           nicheAnswers: sanitizedAnswers,
           selectedItems: validatedItems,
           estimatedTotalKES,
+          paymentPreference: cleanPayPref,
+          customerMpesaCode: cleanMpesaCode,
+          acceptedRules: Boolean(acceptedRules),
+          ownerPaymentConfig: paymentCfg,
           formSchemaSnapshot: formFields,
           summaryLine,
           status: 'pending',
@@ -1228,6 +1335,7 @@ Output ONLY valid JSON object:
         };
 
         const createdBookingRef = await db.collection('bookings').add(bookingDocData);
+        const trackingToken = signBookingTrackingToken(secret, createdBookingRef.id, bookingRef);
         await limitRef.set({ lastBookingAtMs: nowMs, updatedAt: nowIso });
 
         let smsResult = { sent: false, status: 'no_owner_phone' };
@@ -1259,18 +1367,86 @@ Output ONLY valid JSON object:
           success: true,
           bookingId: createdBookingRef.id,
           bookingRef,
+          trackingToken,
+          expiresAt: expiresAtIso,
           selectedItems: validatedItems,
           estimatedTotalKES,
+          paymentPreference: cleanPayPref,
+          customerMpesaCode: cleanMpesaCode,
+          ownerPhoneDisplay: bookingDocData.ownerPhoneDisplay,
+          ownerWhatsapp: bookingDocData.ownerWhatsapp,
+          ownerPaymentConfig: paymentCfg,
           smsSentToOwner: smsResult.sent,
           smsStatus: smsResult.status,
           businessName: target.name || 'this business',
-          message: smsResult.sent
-            ? `Your booking request has been sent to ${target.name}. You'll receive an SMS when they confirm. Booking ref: ${bookingRef}`
-            : `Your request was sent! ${target.name} will see it on their dashboard. Booking ref: ${bookingRef}`
+          message: `Request sent to ${target.name}! Please wait for the business owner to confirm your booking (Booking Ref: ${bookingRef}). Your booking is saved here for 30 days so you can check updates or follow up anytime.`
         });
       } catch (err) {
         console.error('submitBooking error:', err);
         return res.status(500).json({ success: false, error: 'Failed to submit booking. Please try again.' });
+      }
+    });
+  });
+
+  // Public 30-day Booking Status & Follow-up Checker (HMAC-token verified, zero PII leak)
+  const checkBookingStatus = functions.https.onRequest((req, res) => {
+    cors(req, res, async () => {
+      if (req.method !== 'POST') {
+        return res.status(405).json({ success: false, error: 'Method not allowed.' });
+      }
+
+      try {
+        const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : [];
+        if (items.length === 0) {
+          return res.status(200).json({ success: true, bookings: [] });
+        }
+
+        const secret = getChallengeSecret(functions, ADMIN_UID);
+        const cutoffMs = Date.now() - TRACKING_WINDOW_MS;
+        const results = [];
+
+        for (const entry of items) {
+          const bookingId = String(entry?.bookingId || '').trim();
+          const bookingRef = String(entry?.bookingRef || '').trim();
+          const trackingToken = String(entry?.trackingToken || '').trim();
+          if (!bookingId || !bookingRef || !trackingToken) continue;
+
+          const expected = signBookingTrackingToken(secret, bookingId, bookingRef);
+          if (trackingToken !== expected) continue;
+
+          const doc = await db.collection('bookings').doc(bookingId).get();
+          if (!doc.exists) continue;
+          const b = doc.data();
+          if (b.bookingRef !== bookingRef) continue;
+
+          const createdMs = new Date(b.createdAt || 0).getTime();
+          if (Number.isFinite(createdMs) && createdMs < cutoffMs) continue;
+
+          results.push({
+            bookingId: doc.id,
+            bookingRef: b.bookingRef,
+            status: b.status || 'pending',
+            declineReason: b.declineReason || '',
+            cancelReason: b.cancelReason || '',
+            businessName: b.businessName || '',
+            ownerPhoneDisplay: b.ownerPhoneDisplay || '',
+            ownerWhatsapp: b.ownerWhatsapp || '',
+            summaryLine: b.summaryLine || '',
+            selectedItems: Array.isArray(b.selectedItems) ? b.selectedItems : [],
+            estimatedTotalKES: Number(b.estimatedTotalKES) || 0,
+            paymentPreference: b.paymentPreference || 'pay_on_arrival',
+            customerMpesaCode: b.customerMpesaCode || '',
+            ownerPaymentConfig: b.ownerPaymentConfig || null,
+            respondedAt: b.respondedAt || null,
+            createdAt: b.createdAt || null,
+            updatedAt: b.updatedAt || null
+          });
+        }
+
+        return res.status(200).json({ success: true, bookings: results });
+      } catch (err) {
+        console.error('checkBookingStatus error:', err);
+        return res.status(500).json({ success: false, error: 'Could not check booking status.' });
       }
     });
   });
@@ -1750,6 +1926,7 @@ Output ONLY valid JSON object:
     saveListingBookingItems,
     getBookingChallenge,
     submitBooking,
+    checkBookingStatus,
     toggleListingBookings,
     ownerRespondBooking,
     submitWalletTopUp,

@@ -49,6 +49,26 @@ function renderBookingStatusBadge(status) {
   return `<span style="background:${cfg.bg}; color:${cfg.color}; padding:3px 10px; border-radius:12px; font-size:0.8rem; font-weight:700;">${cfg.label}</span>`;
 }
 
+function renderPaymentChoiceBadges(b) {
+  const prefMap = {
+    pay_on_arrival: { label: '💵 Pay on Arrival / Delivery', bg: '#f1f5f9', color: '#334155' },
+    pay_after_confirm: { label: '⏳ Pay After Owner Confirms', bg: '#eff6ff', color: '#1d4ed8' },
+    paid_now: { label: '📱 Customer Marked Paid Now', bg: '#dcfce7', color: '#15803d' }
+  };
+  const p = prefMap[b.paymentPreference] || prefMap.pay_on_arrival;
+
+  let html = `<div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin:6px 0;">`;
+  html += `<span style="background:${p.bg}; color:${p.color}; padding:3px 9px; border-radius:8px; font-size:0.8rem; font-weight:600;">${p.label}</span>`;
+  if (b.customerMpesaCode) {
+    html += `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:3px 9px; border-radius:8px; font-size:0.8rem; font-weight:700;">M-Pesa Ref: ${escapeBookingHtml(b.customerMpesaCode)}</span>`;
+  }
+  if (b.acceptedRules) {
+    html += `<span style="background:#f8fafc; color:#475569; border:1px solid #e2e8f0; padding:3px 9px; border-radius:8px; font-size:0.8rem; font-weight:600;">✅ Rules Accepted</span>`;
+  }
+  html += `</div>`;
+  return html;
+}
+
 function renderSelectedItemsBlock(b) {
   const items = Array.isArray(b.selectedItems) ? b.selectedItems : [];
   if (items.length === 0) return '';
@@ -123,7 +143,7 @@ function renderAdminBookingsView() {
     if (bookingBusinessFilter !== 'all' && b.businessName !== bookingBusinessFilter) return false;
     if (q) {
       const itemsText = Array.isArray(b.selectedItems) ? b.selectedItems.map(i => i.name || '').join(' ') : '';
-      const hay = `${b.bookingRef || ''} ${b.customerName || ''} ${b.customerPhone || ''} ${b.customerPhoneDisplay || ''} ${b.businessName || ''} ${itemsText}`.toLowerCase();
+      const hay = `${b.bookingRef || ''} ${b.customerName || ''} ${b.customerPhone || ''} ${b.customerPhoneDisplay || ''} ${b.businessName || ''} ${b.customerMpesaCode || ''} ${itemsText}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -139,7 +159,7 @@ function renderAdminBookingsView() {
         }).join('')}
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:0.75rem;">
-        <input type="text" id="bookingSearchInput" value="${escapeBookingHtml(bookingSearchQuery)}" placeholder="Search customer, phone, ref, business, or item..." style="padding:0.55rem; border:1px solid #cbd5e1; border-radius:6px;" oninput="onBookingSearchInput(this.value)">
+        <input type="text" id="bookingSearchInput" value="${escapeBookingHtml(bookingSearchQuery)}" placeholder="Search customer, phone, ref, M-Pesa, or item..." style="padding:0.55rem; border:1px solid #cbd5e1; border-radius:6px;" oninput="onBookingSearchInput(this.value)">
         <select id="bookingBizSelect" style="padding:0.55rem; border:1px solid #cbd5e1; border-radius:6px;" onchange="setBookingBizFilter(this.value)">
           <option value="all">All Businesses (${businesses.length})</option>
           ${businesses.map(bn => `<option value="${escapeBookingHtml(bn)}" ${bookingBusinessFilter === bn ? 'selected' : ''}>${escapeBookingHtml(bn)}</option>`).join('')}
@@ -174,6 +194,7 @@ function renderAdminBookingsView() {
     }
 
     const selectedItemsHtml = renderSelectedItemsBlock(b);
+    const paymentChoiceHtml = renderPaymentChoiceBadges(b);
 
     const borderColors = {
       pending: '#f59e0b',
@@ -198,6 +219,7 @@ function renderAdminBookingsView() {
               <a href="tel:${escapeBookingHtml(b.customerPhone || '')}" style="color:#0066cc; font-weight:600;">${escapeBookingHtml(b.customerPhoneDisplay || b.customerPhone || '')}</a>
               ${b.customerEmail ? ` · ${escapeBookingHtml(b.customerEmail)}` : ''}
             </p>
+            ${paymentChoiceHtml}
             ${selectedItemsHtml}
             ${detailsHtml ? `<div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin:8px 0;">${detailsHtml}</div>` : ''}
             ${b.notes ? `<p style="margin:4px 0; font-size:0.88rem; color:#475569;"><strong>Notes:</strong> ${escapeBookingHtml(b.notes)}</p>` : ''}
