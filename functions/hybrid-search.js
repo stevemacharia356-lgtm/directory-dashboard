@@ -15,7 +15,6 @@ const STOP_WORDS = new Set([
   'need', 'show', 'give', 'best', 'good', 'nice', 'great', 'kenya'
 ]);
 
-// Kenyan, Swahili & Sheng domain synonym map for query + index expansion
 const SYNONYM_GROUPS = [
   ['guesthouse', 'guesthouses', 'guest', 'lodging', 'lodge', 'lodges', 'accommodation', 'malazi', 'kulala', 'stay', 'room', 'rooms', 'bb', 'bnb', 'hostel', 'inn'],
   ['hotel', 'hotels', 'resort', 'resorts', 'hoteli', 'accommodation', 'malazi', 'stay', 'suite', 'suites', 'conference'],
@@ -91,6 +90,20 @@ function makeSafeDocId(raw) {
 function stripPhones(text) {
   if (!text) return '';
   return String(text).replace(/(\+?254|0)?[17]\d{8}/g, '[contact hidden]');
+}
+
+function cleanChatHistory(chatHistory, currentQuestion) {
+  if (!Array.isArray(chatHistory) || chatHistory.length === 0) return [];
+  const trimmed = [...chatHistory];
+  const last = trimmed[trimmed.length - 1];
+  if (
+    last &&
+    last.role === 'user' &&
+    String(last.text || '').trim() === String(currentQuestion || '').trim()
+  ) {
+    trimmed.pop();
+  }
+  return trimmed.slice(-6);
 }
 
 function normalizeTextTokens(text) {
@@ -1041,10 +1054,10 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
   // =========================================================================
   // 4. CONVERSATION-AWARE QUERY REWRITER + ZERO-READ INTENT GATE
   // =========================================================================
-  function localFallbackRewrite(question, chatHistory, overview) {
+  function localFallbackRewrite(question, history, overview) {
     const raw = String(question || '').trim();
-    const recentUserText = Array.isArray(chatHistory)
-      ? chatHistory.filter(m => m.role === 'user').slice(-2).map(m => m.text).join(' ')
+    const recentUserText = Array.isArray(history)
+      ? history.filter(m => m.role === 'user').slice(-2).map(m => m.text).join(' ')
       : '';
     const combined = `${raw} ${recentUserText}`.toLowerCase();
 
@@ -1098,7 +1111,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     if (isPureGreeting) intentType = 'greeting_or_vague';
     else if (needsGlobalOverview) intentType = 'overview';
 
-    const standaloneQuery = recentUserText && /^(what|how|which|where|and|their|those|that|it|any|do they|price|contact|whatsapp|phone|number)\b/i.test(raw)
+    const standaloneQuery = recentUserText && /^(what|how|which|where|and|their|those|that|it|any|do they|price|contact|whatsapp|phone|number|bei|wapi|mko)\b/i.test(raw)
       ? `${recentUserText} — ${normalizedRaw}`
       : normalizedRaw;
 
@@ -1115,10 +1128,9 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     };
   }
 
-  function shouldClarifyBeforeSearch(rewritten, chatHistory, overview, rawQuestion) {
-    // Never clarify twice in a row (Zero-Loop Guarantee)
-    const lastAiMsg = Array.isArray(chatHistory)
-      ? [...chatHistory].reverse().find(m => m.role !== 'user')
+  function shouldClarifyBeforeSearch(rewritten, history, overview, rawQuestion) {
+    const lastAiMsg = Array.isArray(history)
+      ? [...history].reverse().find(m => m.role !== 'user')
       : null;
     if (lastAiMsg && /\?/.test(String(lastAiMsg.text || ''))) {
       return false;
@@ -1128,7 +1140,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       return true;
     }
 
-    // If visitor mentioned a specific business name, phone, WhatsApp, price, or amenity -> search immediately
     if (rewritten.hasSpecificNameOrContact || rewritten.maxPriceKES || (rewritten.amenities && rewritten.amenities.length > 0)) {
       return false;
     }
@@ -1139,19 +1150,16 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const locations = overview?.locations || [];
     if (rewritten.intentType === 'broad_needs_clarification') {
-      // Only clarify on a chosen location if that area actually has many listings (>12)
       if (rewritten.location) {
         const locObj = locations.find(l => l.slug === rewritten.location);
         if (locObj && locObj.count <= 12) return false;
       }
-      // If user gave a category with no town, only clarify if 3+ towns exist
       if (!rewritten.location && locations.length < 3) {
         return false;
       }
       return true;
     }
 
-    // Programmatic broad check: category without town when 3+ towns exist, or big location (>12 listings) with no niche/budget/amenity
     if (rewritten.niche && !rewritten.location && locations.length >= 3) {
       return true;
     }
@@ -1165,13 +1173,13 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     return false;
   }
 
-  async function rewriteUserQuery(question, chatHistory, overview) {
-    const fallback = localFallbackRewrite(question, chatHistory, overview);
+  async function rewriteUserQuery(question, history, overview) {
+    const fallback = localFallbackRewrite(question, history, overview);
     const knownLocations = (overview?.locations || []).slice(0, 35).map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
     const knownNiches = (overview?.niches || []).slice(0, 35).map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
 
-    const historyLines = Array.isArray(chatHistory) && chatHistory.length > 0
-      ? chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
+    const historyLines = Array.isArray(history) && history.length > 0
+      ? history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
       : 'None';
 
     const prompt = `You are a fast search query parser for Kedirectory (Kenya business & accommodation directory).
@@ -1252,12 +1260,12 @@ Return ONLY valid JSON:
     }
   }
 
-  async function answerWithoutSearchReads({ question, chatHistory, overview, rewritten }) {
-    const historyText = Array.isArray(chatHistory) && chatHistory.length > 0
-      ? 'PREVIOUS CONVERSATION:\n' + chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
+  async function answerWithoutSearchReads({ question, history, overview, rewritten }) {
+    const historyText = history.length > 0
+      ? 'PREVIOUS CONVERSATION:\n' + history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
       : '';
 
-    const prompt = `You are the Kedirectory Global Assistant, an expert, friendly AI concierge for Kenya.
+    const prompt = `You are the Kedirectory Global Assistant, a warm, human-like Kenyan concierge.
 ${historyText}
 KEDIRECTORY COVERAGE MAP (ACTUAL ACTIVE DATA — DO NOT INVENT TOWNS OR CATEGORIES NOT LISTED HERE):
 ${overview.compactPromptSummary || ''}
@@ -1266,12 +1274,12 @@ VISITOR MESSAGE: "${question}"
 DETECTED INTENT: "${rewritten.intentType}" (${rewritten.standaloneQuery})
 
 INSTRUCTIONS:
-1. If the visitor greeted you or was vague, welcome them warmly and ask what business/accommodation they need and in which town (mention 2–4 real active towns/categories from the Coverage Map).
-2. If the visitor asked which towns, counties, or categories you cover (or counts), answer accurately from the Coverage Map and include clickable HTML directory links (<a href="${BASE_URL}/...">Directory Name</a>) where helpful.
-3. If the query is too broad (e.g. a big city with many listings or a category with no town specified), ask ONE short, helpful clarifying question (e.g., preferred area/neighborhood or budget in KES) referencing ONLY real towns/categories from the Coverage Map so you can find the best match right away.
-4. NEVER invent listings, phone numbers, prices, or towns not in the Coverage Map.
-5. Keep your reply concise (2–3 sentences).
-6. LOCATION CLARITY: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya. ALWAYS write in English.`;
+1. LANGUAGE & TONE: Understand English, Swahili, and Sheng naturally and mirror the visitor's warmth respectfully.
+2. If the visitor greeted you or was vague, welcome them warmly and ask what business/accommodation they need and in which town (mention 2-4 real active towns/categories from the Coverage Map).
+3. If the visitor asked which towns, counties, or categories you cover (or counts), organize the reply clearly with a short line + clean bullet rows ("• <a href="${BASE_URL}/...">Directory Name</a> — X listings").
+4. If the query is too broad, ask ONE short, helpful clarifying question (preferred area/neighborhood or budget in KES) referencing ONLY real towns/categories from the Coverage Map.
+5. NEVER invent listings, phone numbers, prices, or towns not in the Coverage Map. Never output raw markdown headings like ###.
+6. LOCATION CLARITY: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya. ALWAYS write in English (or Swahili/Sheng if the visitor used Swahili/Sheng), never in the Hindi language.`;
 
     const answer = await callTaskAI('chat_reply', prompt, {
       isJson: false,
@@ -1495,11 +1503,11 @@ INSTRUCTIONS:
       };
     }
 
-    const rewritten = await rewriteUserQuery(question, chatHistory, overview);
+    const history = cleanChatHistory(chatHistory, question);
+    const rewritten = await rewriteUserQuery(question, history, overview);
 
-    // Zero-Read Intent Gate: handle greetings, overview questions & overly broad queries without reading searchIndex
-    if (shouldClarifyBeforeSearch(rewritten, chatHistory, overview, question)) {
-      return await answerWithoutSearchReads({ question, chatHistory, overview, rewritten });
+    if (shouldClarifyBeforeSearch(rewritten, history, overview, question)) {
+      return await answerWithoutSearchReads({ question, history, overview, rewritten });
     }
 
     const [vectorRes, keywordRes] = await Promise.allSettled([
@@ -1511,8 +1519,8 @@ INSTRUCTIONS:
     const keywordDocs = keywordRes.status === 'fulfilled' ? keywordRes.value : [];
     const winners = fuseAndRankCandidates(vectorDocs, keywordDocs, rewritten, 7);
 
-    const historyText = Array.isArray(chatHistory) && chatHistory.length > 0
-      ? 'PREVIOUS CONVERSATION:\n' + chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
+    const historyText = history.length > 0
+      ? 'PREVIOUS CONVERSATION:\n' + history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
       : '';
 
     const includeOverview = rewritten.needsGlobalOverview || winners.length < 2;
@@ -1524,7 +1532,7 @@ INSTRUCTIONS:
       ? winners.map((w, i) => `[Result ${i + 1}]\n${w.factSheet}`).join('\n\n')
       : 'No exact matching listings were found in the index for this query.';
 
-    const prompt = `You are the Kedirectory Global Assistant, an expert, friendly, and intelligent AI concierge for Kenya.
+    const prompt = `You are the Kedirectory Global Assistant, a warm, human-like, and intelligent Kenyan AI concierge.
 ${historyText}${overviewBlock}
 TOP MATCHING LISTINGS & BUSINESSES (SOURCE OF TRUTH):
 ${listingsBlock}
@@ -1532,19 +1540,21 @@ ${listingsBlock}
 VISITOR QUESTION: "${question}"
 INTERPRETED INTENT: "${rewritten.standaloneQuery}"
 
-STRICT FORMATTING & REASONING RULES:
-1. Answer using ONLY the facts provided above. NEVER invent phone numbers, prices, amenities, or URLs.
-2. HIGHLY IMPORTANT: Format business names and directories as clickable HTML links using the exact URLs above:
-   - Business link: <a href="${BASE_URL}/...">Business Name</a>
-   - Directory link: <a href="${BASE_URL}/.../">Directory Name</a>
-3. If the business has active contacts (Status: Active) and the visitor asks for contacts or how to reach/book them, provide clickable links:
+STRICT FORMATTING & CONVERSATIONAL RULES:
+1. TONE & LANGUAGE: Understand English, Swahili, and Sheng naturally and mirror the visitor's conversational tone warmly without sounding robotic.
+2. SOURCE OF TRUTH: Answer using ONLY the facts provided above. NEVER invent phone numbers, prices, amenities, or URLs.
+3. ORGANIZED VISUAL OUTPUT:
+   - Start with 1 short, clear direct sentence.
+   - When presenting 2 or more businesses or price options, put each one on its own clean bullet line starting with "• " (e.g., "• <a href="${BASE_URL}/...">Business Name</a> — from KES 2,500, Free Wi-Fi").
+   - Also link the matching directory where helpful (<a href="${BASE_URL}/.../">Browse all in ...</a>).
+   - Never output raw markdown headings like ###.
+4. CONTACTS & BOOKING (ACTIVE ONLY): If Status is "Active" and the visitor asks how to reach or book them, provide clickable links:
    - Phone: <a href="tel:...">...</a>
    - WhatsApp: <a href="https://wa.me/...">Chat on WhatsApp</a>
-4. STANDING GATE RULE: If a listing's Status is "Gated/Lapsed", NEVER reveal or guess any phone number, WhatsApp, or booking link for it — state that contact details are temporarily unavailable and refer them to the Kedirectory Helpline at the bottom of the page.
-5. If real bookable item prices are listed (Bookable Items/Prices), mention them accurately in KES.
-6. If there is no good match above, politely say we don't have an exact match yet and suggest a nearby town or category from the Directory Overview Map with clickable links.
-7. Keep your answer warm, helpful, and concise (2-4 sentences).
-8. LOCATION CLARITY: "Hindi" ALWAYS refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+5. STANDING GATE RULE: If a listing's Status is "Gated/Lapsed", NEVER reveal or guess any phone number, WhatsApp, or booking link for it — state that contact details are temporarily unavailable and refer them to the Kedirectory Helpline at the bottom of the page.
+6. If real bookable item prices are listed (Bookable Items/Prices), mention them accurately in KES.
+7. If there is no good match above, politely say we don't have an exact match yet and suggest a nearby town or category from the Directory Overview Map with clickable links.
+8. LOCATION CLARITY: "Hindi" ALWAYS refers to the town of Hindi in Lamu County, Kenya. Never mention or write in the Hindi language.`;
 
     const answer = await callTaskAI('chat_reply', prompt, {
       isJson: false,
