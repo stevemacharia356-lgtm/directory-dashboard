@@ -41,6 +41,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // HYBRID SEARCH INDEX (Pre-computed tokens, vectors & AI fact sheets)
+    match /searchIndex/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
     // STRICT CLAIMS RULES
     match /claims/{claimId} {
       // Any logged-in user can create a claim

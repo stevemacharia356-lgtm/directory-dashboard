@@ -84,6 +84,12 @@ function isListingLocked(listing, now = new Date()) {
   return false;
 }
 
+const hybridSearch = require('./hybrid-search')({
+  functions,
+  admin,
+  isListingLocked
+});
+
 function extractDraftPayload(newData) {
   const allowedKeys = [
     'name', 'phone', 'phoneDisplay', 'whatsapp', 'email', 'website',
@@ -122,7 +128,7 @@ RULES:
 6. Output ONLY the cleaned, structured story text — no intro, no quotes, no markdown headings.`;
 
   try {
-    const cleaned = await callAI(prompt, false);
+    const cleaned = await callAI(prompt, false, null, null, 'moderation_typo');
     const out = (cleaned || '').trim();
     return out || trimmed;
   } catch (err) {
@@ -245,7 +251,7 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
 }
 
 // ============================================
-// AI HELPERS (DEEPSEEK PRIMARY, GEMINI FALLBACK)
+// AI HELPERS (TASK-ROUTED MULTI-PROVIDER MATRIX + LEGACY FALLBACK)
 // ============================================
 
 async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType = null) {
@@ -278,7 +284,8 @@ async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType
 }
 
 async function callGemini(prompt, isJson = false, base64Image = null, mimeType = null) {
-  const apiKey = functions.config().gemini.key;
+  const apiKey = process.env.GEMINI_API_KEY || functions.config().gemini?.key;
+  if (!apiKey) throw new Error('Gemini API key not configured.');
   let parts = [{ text: prompt }];
   if (base64Image && mimeType) parts.push({ inlineData: { mimeType: mimeType, data: base64Image } });
 
@@ -305,12 +312,17 @@ async function callGemini(prompt, isJson = false, base64Image = null, mimeType =
   return result.candidates?.[0]?.content?.parts?.[0]?.text || '';
 }
 
-async function callAI(prompt, isJson = false, base64Image = null, mimeType = null) {
+async function callAI(prompt, isJson = false, base64Image = null, mimeType = null, task = 'content_gen') {
   try {
-    return await callDeepSeek(prompt, isJson, base64Image, mimeType);
-  } catch (e) {
-    console.warn('DeepSeek failed, falling back to Gemini:', e.message);
-    return await callGemini(prompt, isJson, base64Image, mimeType);
+    return await hybridSearch.callTaskAI(task, prompt, { isJson, base64Image, mimeType });
+  } catch (matrixErr) {
+    console.warn('Task AI matrix failed, trying legacy fallback:', matrixErr.message);
+    try {
+      return await callDeepSeek(prompt, isJson, base64Image, mimeType);
+    } catch (e) {
+      console.warn('DeepSeek failed, falling back to Gemini:', e.message);
+      return await callGemini(prompt, isJson, base64Image, mimeType);
+    }
   }
 }
 
@@ -422,60 +434,13 @@ exports.triggerPublish = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// 3. SEMANTIC INDEX BUILDER
+// 3. HYBRID SEMANTIC INDEX BUILDER (PRE-COMPUTED SEARCH INDEX + VECTORS)
 // ============================================
-exports.rebuildSemanticIndex = functions.https.onCall(async (data, context) => {
+exports.rebuildSemanticIndex = functions.runWith({ timeoutSeconds: 300, memory: '512MB' }).https.onCall(async (data, context) => {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'You must be logged in.');
 
   try {
-    const dirsSnapshot = await admin.firestore().collection('directories').get();
-    const index = [];
-
-    dirsSnapshot.forEach(doc => {
-      const d = doc.data();
-      if (d.status === 'published' && d.listings && d.listings.length > 0) {
-        const amenities = new Set();
-        let minPrice = Infinity;
-        let firstListingPhone = '';
-        let firstListingPhoneDisplay = '';
-        let firstListingName = d.listings[0].name;
-        
-        d.listings.forEach((l, i) => {
-          if (i === 0) {
-            firstListingPhone = l.phone || '';
-            firstListingPhoneDisplay = l.phoneDisplay || '';
-          }
-          if (l.priceNumeric > 0 && l.priceNumeric < minPrice) minPrice = l.priceNumeric;
-          if (l.nicheSpecific) {
-            Object.values(l.nicheSpecific).forEach(val => {
-              if (Array.isArray(val)) val.forEach(v => amenities.add(v));
-              else if (typeof val === 'string' && val.length < 30) amenities.add(val);
-            });
-          }
-        });
-
-        index.push({
-          slug: d.directory || doc.id,
-          niche: d.nicheDisplay,
-          location: d.locationDisplay,
-          count: d.listings.length,
-          minPrice: minPrice === Infinity ? 0 : minPrice,
-          amenities: Array.from(amenities).slice(0, 15),
-          url: `/${d.directory || doc.id}/`,
-          sampleBusiness: firstListingName,
-          samplePhone: firstListingPhone,
-          samplePhoneDisplay: firstListingPhoneDisplay
-        });
-      }
-    });
-
-    await admin.firestore().collection('system').doc('semantic_index').set({
-      data: JSON.stringify(index),
-      lastUpdated: new Date().toISOString(),
-      totalDirectories: index.length
-    });
-
-    return { success: true, count: index.length };
+    return await hybridSearch.rebuildAllSearchIndex();
   } catch (error) {
     console.error('Index rebuild failed:', error);
     throw new functions.https.HttpsError('internal', error.message);
@@ -597,11 +562,20 @@ exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.o
 });
 
 // ============================================
-// 11. ASK DIRECTORY ASSISTANT (Homepage upgraded for diverse user intents)
+// 11. ASK DIRECTORY ASSISTANT (HYBRID HOMEPAGE + DIRECTORY + LISTING)
 // ============================================
 exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   const { question, mode, listingData, directoryData, relatedDirectories, chatHistory, gated } = data;
   if (!question || !mode) throw new functions.https.HttpsError('invalid-argument', 'Question and mode are required.');
+
+  if (mode === 'homepage') {
+    try {
+      return await hybridSearch.answerHomepageQuery({ question, chatHistory });
+    } catch (error) {
+      console.error('Homepage hybrid assistant failed:', error);
+      throw new functions.https.HttpsError('internal', error.message);
+    }
+  }
 
   let historyText = '';
   if (chatHistory && chatHistory.length > 0) {
@@ -615,7 +589,7 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
     const name = listingData.name || 'this business';
     const niche = listingData.niche || 'business';
     const location = listingData.location || 'Kenya';
-    const isGated = gated === true;
+    const isGated = gated === true || isListingLocked(listingData);
     
     const phone = isGated ? '' : (listingData.phoneDisplay || listingData.phone || '');
     const cleanPhone = isGated ? '' : (listingData.phone || '').replace(/[^0-9+]/g, '');
@@ -630,15 +604,24 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
       });
     }
 
+    let bookingItemsText = 'None provided';
+    if (!isGated && listingData.bookingsEnabled === true && Array.isArray(listingData.bookingItems) && listingData.bookingItems.length > 0) {
+      const availableItems = listingData.bookingItems.filter(i => i && i.available !== false);
+      if (availableItems.length > 0) {
+        bookingItemsText = availableItems.slice(0, 15).map(i =>
+          `${i.name}${Number(i.priceKES) > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`
+        ).join('; ');
+      }
+    }
+
     let blogContent = listingData.blog ? (listingData.blog.title + '\n' + listingData.blog.body) : '';
     let faqContent = listingData.faqs && listingData.faqs.length > 0 ? listingData.faqs.map(f => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '';
     let ownerStoryContent = listingData.ownerStory || '';
 
     if (isGated) {
-      const phoneRegex = /(\+?254|0)?[17]\d{8}/g;
-      blogContent = blogContent.replace(phoneRegex, '[contact hidden]');
-      faqContent = faqContent.replace(phoneRegex, '[contact hidden]');
-      ownerStoryContent = ownerStoryContent.replace(phoneRegex, '[contact hidden]');
+      blogContent = hybridSearch.stripPhones(blogContent);
+      faqContent = hybridSearch.stripPhones(faqContent);
+      ownerStoryContent = hybridSearch.stripPhones(ownerStoryContent);
     }
 
     const contactRule = isGated
@@ -654,7 +637,8 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
     prompt = `You are a highly intelligent AI concierge for "${name}", a ${niche} located in ${location}, Kenya.
 ${historyText}
 CONTEXT (SOURCE OF TRUTH):
-- Summary: ${listingData.summary || 'N/A'}
+- Summary: ${isGated ? hybridSearch.stripPhones(listingData.summary || 'N/A') : (listingData.summary || 'N/A')}
+- Bookable Items & Prices: ${bookingItemsText}
 - Amenities & Features: ${JSON.stringify(cleanNicheSpecific)}
 - About / Owner Story: ${ownerStoryContent || 'None provided'}
 - FAQs: ${faqContent || 'None provided'}
@@ -676,10 +660,17 @@ ${fallbackRule}
     const totalListings = (directoryData.listings || []).length;
     const directoryUrl = `${baseUrl}/${directoryData.directory}/`;
 
-    const listingsContext = (directoryData.listings || []).map((l, idx) => {
-      const lPhone = (l.phone || '').replace(/[^0-9+]/g, '');
-      const lWhatsapp = (l.whatsapp || l.phone || '').replace(/[^0-9]/g, '');
-      return `- Name: ${l.name} | URL: ${baseUrl}/${directoryData.directory}/${l.slug}/ | Price: ${l.priceCategory || 'N/A'} | Phone: <a href="tel:${lPhone}">${l.phoneDisplay || 'N/A'}</a> | WhatsApp: <a href="https://wa.me/${lWhatsapp}">Chat</a> | Amenities: ${JSON.stringify(l.nicheSpecific || {})}`;
+    const listingsContext = (directoryData.listings || []).map((l) => {
+      const lGated = isListingLocked(l);
+      const lPhone = lGated ? '' : (l.phone || '').replace(/[^0-9+]/g, '');
+      const lWhatsapp = lGated ? '' : (l.whatsapp || l.phone || '').replace(/[^0-9]/g, '');
+      const contactSnippet = lGated
+        ? 'Contact: Temporarily unavailable (Subscription lapsed)'
+        : `Phone: <a href="tel:${lPhone}">${l.phoneDisplay || 'N/A'}</a> | WhatsApp: <a href="https://wa.me/${lWhatsapp}">Chat</a>`;
+      const activeItems = !lGated && l.bookingsEnabled === true && Array.isArray(l.bookingItems)
+        ? l.bookingItems.filter(i => i && i.available !== false && Number(i.priceKES) > 0).slice(0, 4).map(i => `${i.name}: KES ${i.priceKES}`).join(', ')
+        : '';
+      return `- Name: ${l.name} | URL: ${baseUrl}/${directoryData.directory}/${l.slug}/ | Price: ${l.priceCategory || 'N/A'}${activeItems ? ` | Bookable Prices: ${activeItems}` : ''} | ${contactSnippet} | Amenities: ${JSON.stringify(l.nicheSpecific || {})}`;
     }).join('\n');
 
     let relatedContext = '';
@@ -698,7 +689,7 @@ VISITOR QUESTION: "${question}"
 INTELLIGENT REASONING & FORMATTING RULES:
 1. You are a COMPARISON ENGINE. Use the previous conversation to understand context. If they ask "what are their contacts?", look at the business you just discussed.
 2. HIGHLY IMPORTANT: Format business names as clickable HTML links. Example: <a href="${baseUrl}/guesthouse-premium-hindi/mama-maendeleo-resort/">Mama Maendeleo Resort</a>
-3. HIGHLY IMPORTANT: When providing phone numbers, use the exact HTML format provided in the context: <a href="tel:...">...</a>
+3. HIGHLY IMPORTANT: When providing phone numbers, use the exact HTML format provided in the context: <a href="tel:...">...</a>. If a listing says Contact: Temporarily unavailable, NEVER invent or reveal a phone number for it.
 4. **THE DIRECTOR RULE (CONTACTS):** If the user asks for "contacts", "phone numbers", or "how to reach them":
    - If there are only 1 to 3 listings total, list them all.
    - If there are 4 or more listings, list ONLY the FIRST 3. 
@@ -707,38 +698,12 @@ INTELLIGENT REASONING & FORMATTING RULES:
 6. Keep the answer conversational, direct, and concise (2-4 sentences maximum).
 7. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
   } 
-  else if (mode === 'homepage') {
-    const indexDoc = await admin.firestore().collection('system').doc('semantic_index').get();
-    if (!indexDoc.exists) {
-      return { answer: "My search index is currently being updated. Please try again in a few minutes." };
-    }
-
-    const indexData = JSON.parse(indexDoc.data().data);
-    
-    prompt = `You are the Kedirectory Global Assistant, an expert, friendly, and intelligent AI concierge for Kenya.
-${historyText}
-Below is our complete directory index (JSON format) containing categories, locations, sample businesses, sample contacts, and amenities:
-
-${JSON.stringify(indexData)}
-
-VISITOR QUESTION / INTENT: "${question}"
-
-INTELLIGENT SEMANTIC REASONING & FORMATTING RULES:
-1. Understand that visitors have different intents: some want recommendations, some want price comparisons, some want specific amenities (Wi-Fi, parking, CCTV, etc.), and some want quick contacts.
-2. Scan the JSON index above. Match the visitor's intent to the best directories based on category, location, or amenities.
-3. HIGHLY IMPORTANT: When you give an answer, format the matching Category and Location as a clickable HTML link using the URL from the JSON index (prefixed with ${baseUrl}).
-   - Example: "You can find great options here: <a href="${baseUrl}/guesthouse-premium-hindi/">Premium Guesthouses in Hindi</a>."
-4. If the user asks for contact numbers or prices, highlight sample businesses and their starting prices or contacts using clickable links (<a href="tel:...">...</a>).
-5. If there is absolutely NO match, politely let them know we don't have that yet, and suggest checking a nearby town or category from our index.
-6. Keep your answer conversational, helpful, and concise (2-3 sentences maximum). Be welcoming to first-time users.
-7. LOCATION CLARITY: If the location name is 'Hindi', it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
-  }
   else {
     throw new functions.https.HttpsError('invalid-argument', 'Invalid mode or missing data.');
   }
 
   try {
-    const text = await callAI(prompt, false);
+    const text = await callAI(prompt, false, null, null, 'chat_reply');
     return { answer: text.trim() };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
@@ -860,7 +825,7 @@ Return ONLY valid JSON in this format:
 }`;
 
   try {
-    const text = await callAI(prompt, true);
+    const text = await callAI(prompt, true, null, null, 'moderation_typo');
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error('Failed to parse JSON');
     return JSON.parse(jsonMatch[0]);
@@ -1421,7 +1386,34 @@ exports.sanitizeOwnerStory = functions.runWith({ timeoutSeconds: 120 }).https.on
 });
 
 // ============================================
-// BOOKING & SMS WALLET MODULE (Functions 26-37)
+// 26-27. INCREMENTAL HYBRID SEARCH INDEX SYNC TRIGGERS
+// ============================================
+exports.onDirectoryWriteSyncIndex = functions.runWith({ timeoutSeconds: 120 }).firestore
+  .document('directories/{dirId}')
+  .onWrite(async (change, context) => {
+    try {
+      const afterData = change.after.exists ? change.after.data() : null;
+      await hybridSearch.syncSingleDirectory(context.params.dirId, afterData);
+      await hybridSearch.rebuildDirectoryOverview();
+    } catch (err) {
+      console.error('onDirectoryWriteSyncIndex error:', err);
+    }
+  });
+
+exports.onBusinessWriteSyncIndex = functions.runWith({ timeoutSeconds: 120 }).firestore
+  .document('businesses/{bizId}')
+  .onWrite(async (change, context) => {
+    try {
+      const afterData = change.after.exists ? change.after.data() : null;
+      await hybridSearch.syncSingleBusiness(context.params.bizId, afterData);
+      await hybridSearch.rebuildDirectoryOverview();
+    } catch (err) {
+      console.error('onBusinessWriteSyncIndex error:', err);
+    }
+  });
+
+// ============================================
+// BOOKING & SMS WALLET MODULE (Functions 28-41)
 // ============================================
 Object.assign(exports, require('./booking-wallet')({
   functions,

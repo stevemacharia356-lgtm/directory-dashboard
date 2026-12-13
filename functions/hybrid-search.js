@@ -1,0 +1,1465 @@
+const crypto = require('crypto');
+const { FieldValue } = require('firebase-admin/firestore');
+
+const BASE_URL = 'https://kedirectory.co.ke';
+const EMBEDDING_MODEL = 'gemini-embedding-001';
+const EMBEDDING_DIMENSION = 768;
+
+const STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'have',
+  'how', 'i', 'in', 'is', 'it', 'its', 'me', 'my', 'near', 'of', 'on', 'or',
+  'our', 'please', 'tell', 'that', 'the', 'their', 'them', 'there', 'they',
+  'this', 'to', 'us', 'want', 'was', 'we', 'what', 'where', 'which', 'who',
+  'with', 'you', 'your', 'any', 'can', 'do', 'does', 'get', 'find', 'looking',
+  'need', 'show', 'give', 'best', 'good', 'nice', 'great', 'kenya'
+]);
+
+// Kenyan, Swahili & Sheng domain synonym map for query + index expansion
+const SYNONYM_GROUPS = [
+  ['guesthouse', 'guesthouses', 'guest', 'lodging', 'lodge', 'lodges', 'accommodation', 'malazi', 'kulala', 'stay', 'room', 'rooms', 'bb', 'bnb', 'hostel', 'inn'],
+  ['hotel', 'hotels', 'resort', 'resorts', 'hoteli', 'accommodation', 'malazi', 'stay', 'suite', 'suites', 'conference'],
+  ['apartment', 'apartments', 'nyumba', 'airbnb', 'bedsitter', 'studio', 'flat', 'furnished', 'rental', 'rentals', 'self', 'contained', 'selfcontained'],
+  ['restaurant', 'restaurants', 'food', 'eat', 'dining', 'cafe', 'cafes', 'kibanda', 'mgahawa', 'chakula', 'nyama', 'choma', 'grill', 'hotelini', 'eatery', 'menu'],
+  ['school', 'schools', 'academy', 'shule', 'college', 'kindergarten', 'nursery', 'primary', 'secondary', 'highschool', 'tuition', 'learning', 'education'],
+  ['health', 'clinic', 'clinics', 'hospital', 'hospitals', 'hospitali', 'zahanati', 'medical', 'doctor', 'daktari', 'pharmacy', 'chemist', 'duka', 'dawa', 'dental', 'lab'],
+  ['salon', 'salons', 'barber', 'barbershop', 'kinyozi', 'hair', 'beauty', 'spa', 'nails', 'massage'],
+  ['supermarket', 'supermarkets', 'shop', 'shops', 'duka', 'store', 'grocery', 'groceries', 'mart', 'wholesale', 'retail'],
+  ['gym', 'fitness', 'workout', 'weights', 'training', 'sports'],
+  ['club', 'nightclub', 'bar', 'lounge', 'pub', 'drinks', 'entertainment'],
+  ['garage', 'mechanic', 'auto', 'car', 'repair', 'carwash', 'wash', 'spare', 'spares'],
+  ['budget', 'cheap', 'affordable', 'nafuu', 'low', 'inexpensive', 'economical', 'fair'],
+  ['luxury', 'premium', 'executive', 'upscale', 'vip', 'high', 'class'],
+  ['wifi', 'internet', 'wi', 'fi', 'hotspot'],
+  ['parking', 'park', 'secure', 'security', 'cctv', 'guard'],
+  ['mpesa', 'pesa', 'till', 'paybill', 'cashless', 'mobile'],
+  ['breakfast', 'meals', 'dinner', 'lunch', 'catering'],
+  ['pool', 'swimming', 'beach', 'ocean', 'sea', 'view'],
+  ['ac', 'aircon', 'air', 'conditioning', 'fan'],
+  ['book', 'booking', 'bookings', 'reserve', 'reservation', 'order']
+];
+
+const SYNONYM_LOOKUP = new Map();
+for (const group of SYNONYM_GROUPS) {
+  for (const term of group) {
+    if (!SYNONYM_LOOKUP.has(term)) SYNONYM_LOOKUP.set(term, new Set());
+    for (const peer of group) {
+      SYNONYM_LOOKUP.get(term).add(peer);
+    }
+  }
+}
+
+const LOCATION_ALIASES = {
+  hindi: ['hindi', 'lamu', 'lamu county', 'hindi town', 'mokowe', 'lamu mainland'],
+  lamu: ['lamu', 'lamu county', 'lamu island', 'shela', 'hindi', 'mokowe', 'mpeketoni'],
+  mpeketoni: ['mpeketoni', 'lamu', 'lamu county'],
+  malindi: ['malindi', 'kilifi', 'kilifi county'],
+  watamu: ['watamu', 'kilifi', 'kilifi county', 'malindi'],
+  kilifi: ['kilifi', 'kilifi county'],
+  mombasa: ['mombasa', 'msa', 'coast', 'nyali', 'bamburi', 'likoni', 'changamwe'],
+  diani: ['diani', 'ukunda', 'kwale', 'kwale county'],
+  nairobi: ['nairobi', 'nbi', 'kanairo'],
+  kisumu: ['kisumu', 'kisumu county', 'ksm'],
+  nakuru: ['nakuru', 'nakuru county', 'nax'],
+  eldoret: ['eldoret', 'uasin gishu'],
+  nyeri: ['nyeri', 'nyeri county'],
+  thika: ['thika', 'kiambu', 'kiambu county'],
+  kiambu: ['kiambu', 'kiambu county'],
+  naivasha: ['naivasha', 'nakuru county'],
+  nanyuki: ['nanyuki', 'laikipia'],
+  machakos: ['machakos', 'masaku'],
+  kakamega: ['kakamega', 'kakamega county'],
+  meru: ['meru', 'meru county']
+};
+
+function slugify(str) {
+  return String(str || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function makeSafeDocId(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 140);
+}
+
+function stripPhones(text) {
+  if (!text) return '';
+  return String(text).replace(/(\+?254|0)?[17]\d{8}/g, '[contact hidden]');
+}
+
+function normalizeTextTokens(text) {
+  const raw = String(text || '')
+    .toLowerCase()
+    .replace(/wi-fi/g, 'wifi')
+    .replace(/m-pesa/g, 'mpesa')
+    .replace(/self-contained/g, 'selfcontained')
+    .replace(/[^a-z0-9\s]/g, ' ');
+  const parts = raw.split(/\s+/).filter(Boolean);
+  const out = [];
+  for (const w of parts) {
+    if (w.length < 2 || STOP_WORDS.has(w)) continue;
+    out.push(w);
+    if (w.endsWith('ies') && w.length > 4) out.push(w.slice(0, -3) + 'y');
+    else if (w.endsWith('es') && w.length > 4) out.push(w.slice(0, -2));
+    else if (w.endsWith('s') && w.length > 3 && !w.endsWith('ss')) out.push(w.slice(0, -1));
+  }
+  return Array.from(new Set(out));
+}
+
+function expandWithSynonyms(tokens, maxTokens = 150) {
+  const result = new Set();
+  for (const t of tokens) {
+    result.add(t);
+    const peers = SYNONYM_LOOKUP.get(t);
+    if (peers) {
+      for (const p of peers) {
+        result.add(p);
+        if (result.size >= maxTokens) return Array.from(result);
+      }
+    }
+    if (result.size >= maxTokens) return Array.from(result);
+  }
+  return Array.from(result);
+}
+
+function hasHindiLocation(locationText) {
+  return /\bhindi\b/i.test(String(locationText || ''));
+}
+
+function extractLocationMetadata(locationDisplay, county, subCounty) {
+  const loc = String(locationDisplay || '').trim();
+  const locSlug = slugify(loc);
+  const aliases = new Set(normalizeTextTokens(`${loc} ${county || ''} ${subCounty || ''}`));
+
+  if (hasHindiLocation(loc)) {
+    LOCATION_ALIASES.hindi.forEach(a => normalizeTextTokens(a).forEach(t => aliases.add(t)));
+  }
+
+  for (const [key, list] of Object.entries(LOCATION_ALIASES)) {
+    if (locSlug === key || aliases.has(key)) {
+      list.forEach(a => normalizeTextTokens(a).forEach(t => aliases.add(t)));
+    }
+  }
+
+  return {
+    locationDisplay: loc,
+    locationSlug: locSlug,
+    county: String(county || (hasHindiLocation(loc) ? 'Lamu County' : '')).trim(),
+    locationAliases: Array.from(aliases)
+  };
+}
+
+function extractPriceBounds(listing) {
+  const prices = [];
+  const addNum = (v) => {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0 && n < 100000000) prices.push(Math.round(n));
+  };
+
+  addNum(listing.priceNumeric);
+
+  const parsePriceStrings = (val) => {
+    if (typeof val === 'number') {
+      addNum(val);
+    } else if (typeof val === 'string') {
+      const m = val.match(/(?:kes|ksh)?\s*([\d,]{3,8})/gi);
+      if (m) {
+        m.forEach(chunk => addNum(chunk.replace(/[^0-9]/g, '')));
+      }
+    }
+  };
+
+  if (listing.price) parsePriceStrings(listing.price);
+  if (listing.priceRange) parsePriceStrings(listing.priceRange);
+
+  const activeBookingItems = [];
+  if (Array.isArray(listing.bookingItems)) {
+    for (const item of listing.bookingItems) {
+      if (!item || item.available === false) continue;
+      const p = Number(item.priceKES);
+      if (Number.isFinite(p) && p > 0) {
+        addNum(p);
+        activeBookingItems.push({
+          name: String(item.name || '').trim().slice(0, 60),
+          priceKES: Math.round(p),
+          priceUnit: String(item.priceUnit || '').trim().slice(0, 25),
+          category: String(item.category || '').trim().slice(0, 35)
+        });
+      } else if (item.name) {
+        activeBookingItems.push({
+          name: String(item.name || '').trim().slice(0, 60),
+          priceKES: 0,
+          priceUnit: String(item.priceUnit || '').trim().slice(0, 25),
+          category: String(item.category || '').trim().slice(0, 35)
+        });
+      }
+    }
+  }
+
+  if (listing.nicheSpecific && typeof listing.nicheSpecific === 'object') {
+    for (const [k, v] of Object.entries(listing.nicheSpecific)) {
+      if (/price|rate|fee|cost|kes|tariff|budget/i.test(k)) {
+        parsePriceStrings(v);
+      }
+    }
+  }
+
+  const minPriceKES = prices.length ? Math.min(...prices) : 0;
+  const maxPriceKES = prices.length ? Math.max(...prices) : 0;
+
+  return {
+    minPriceKES,
+    maxPriceKES,
+    topBookingItems: activeBookingItems.slice(0, 6)
+  };
+}
+
+function flattenNicheSpecific(nicheSpecific) {
+  if (!nicheSpecific || typeof nicheSpecific !== 'object') return [];
+  const items = [];
+  for (const [k, val] of Object.entries(nicheSpecific)) {
+    if (val === null || val === undefined || val === '' || val === false) continue;
+    if (Array.isArray(val)) {
+      val.forEach(v => {
+        if (v && typeof v === 'string') items.push(v.trim());
+      });
+    } else if (typeof val === 'string') {
+      if (val.trim().length > 0 && val.trim().length < 120) items.push(`${k}: ${val.trim()}`);
+    } else if (typeof val === 'number') {
+      items.push(`${k}: ${val}`);
+    } else if (val === true) {
+      items.push(k);
+    }
+  }
+  return items;
+}
+
+module.exports = function createHybridSearchModule({ functions, admin, isListingLocked }) {
+  const db = admin.firestore();
+
+  // =========================================================================
+  // 1. MULTI-PROVIDER TASK-ROUTED AI FALLBACK MATRIX (5 PROVIDERS)
+  // =========================================================================
+  function getProviderKeys() {
+    const cfg = (typeof functions.config === 'function' ? functions.config() : {}) || {};
+    return {
+      groq: process.env.GROQ_API_KEY || cfg.groq?.key || '',
+      deepseek: process.env.DEEPSEEK_API_KEY || cfg.deepseek?.key || '',
+      gemini: process.env.GEMINI_API_KEY || cfg.gemini?.key || '',
+      openai: process.env.OPENAI_API_KEY || cfg.openai?.key || '',
+      mistral: process.env.MISTRAL_API_KEY || cfg.mistral?.key || ''
+    };
+  }
+
+  const TASK_CHAINS = {
+    query_rewrite: ['groq', 'gemini', 'mistral', 'openai', 'deepseek'],
+    chat_reply: ['deepseek', 'gemini', 'openai', 'mistral', 'groq'],
+    content_gen: ['deepseek', 'openai', 'mistral', 'gemini', 'groq'],
+    moderation_typo: ['groq', 'mistral', 'openai', 'gemini', 'deepseek']
+  };
+
+  async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function callOpenAICompatible({ endpoint, apiKey, model, prompt, isJson, base64Image, mimeType, temperature = 0.3, timeoutMs = 20000, maxTokens }) {
+    const messages = [];
+    if (base64Image && mimeType) {
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64Image}` } }
+        ]
+      });
+    } else {
+      messages.push({ role: 'system', content: 'You are a helpful assistant.' });
+      messages.push({ role: 'user', content: prompt });
+    }
+
+    const body = { model, messages, temperature };
+    if (isJson) body.response_format = { type: 'json_object' };
+    if (maxTokens) body.max_tokens = maxTokens;
+
+    const res = await fetchWithTimeout(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(body)
+    }, timeoutMs);
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`${model} HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    }
+
+    const json = await res.json();
+    const content = json.choices?.[0]?.message?.content;
+    if (!content) throw new Error(`${model} returned empty content`);
+    return content;
+  }
+
+  async function callGeminiProvider({ apiKey, model = 'gemini-3.5-flash', prompt, isJson, base64Image, mimeType, temperature = 0.3, timeoutMs = 20000 }) {
+    const parts = [{ text: prompt }];
+    if (base64Image && mimeType) {
+      parts.push({ inlineData: { mimeType, data: base64Image } });
+    }
+
+    const body = {
+      contents: [{ parts }],
+      generationConfig: { temperature }
+    };
+    if (isJson) body.generationConfig.responseMimeType = 'application/json';
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    let lastErr = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetchWithTimeout(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }, timeoutMs);
+
+        if (res.ok) {
+          const json = await res.json();
+          const txt = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          if (!txt) throw new Error('Gemini empty candidate');
+          return txt;
+        }
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`);
+        if (res.status === 503 && attempt === 0) {
+          await new Promise(r => setTimeout(r, 1000));
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) await new Promise(r => setTimeout(r, 600));
+      }
+    }
+    throw lastErr || new Error('Gemini failed');
+  }
+
+  async function invokeProvider(provider, task, prompt, options = {}) {
+    const keys = getProviderKeys();
+    const apiKey = keys[provider];
+    if (!apiKey) throw new Error(`${provider} key not configured`);
+
+    const { isJson = false, base64Image = null, mimeType = null, timeoutMs = 20000, temperature = 0.3, maxTokens } = options;
+
+    // Skip text-only Groq models if an image was attached
+    if (base64Image && provider === 'groq') {
+      throw new Error('Groq skipped for vision request');
+    }
+
+    switch (provider) {
+      case 'groq': {
+        const model = task === 'query_rewrite' || task === 'moderation_typo'
+          ? (process.env.GROQ_FAST_MODEL || 'llama-3.1-8b-instant')
+          : (process.env.GROQ_CHAT_MODEL || 'openai/gpt-oss-120b');
+        return callOpenAICompatible({
+          endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+          apiKey,
+          model,
+          prompt,
+          isJson,
+          temperature,
+          timeoutMs,
+          maxTokens
+        });
+      }
+      case 'deepseek': {
+        const model = process.env.DEEPSEEK_MODEL || 'deepseek-flash';
+        return callOpenAICompatible({
+          endpoint: 'https://api.deepseek.com/chat/completions',
+          apiKey,
+          model,
+          prompt,
+          isJson,
+          base64Image,
+          mimeType,
+          temperature,
+          timeoutMs,
+          maxTokens
+        });
+      }
+      case 'gemini': {
+        const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+        return callGeminiProvider({
+          apiKey,
+          model,
+          prompt,
+          isJson,
+          base64Image,
+          mimeType,
+          temperature,
+          timeoutMs
+        });
+      }
+      case 'openai': {
+        const model = process.env.OPENAI_MODEL || 'gpt-6-luna';
+        return callOpenAICompatible({
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          apiKey,
+          model,
+          prompt,
+          isJson,
+          base64Image,
+          mimeType,
+          temperature,
+          timeoutMs,
+          maxTokens
+        });
+      }
+      case 'mistral': {
+        const model = process.env.MISTRAL_MODEL || 'mistral-small-latest';
+        return callOpenAICompatible({
+          endpoint: 'https://api.mistral.ai/v1/chat/completions',
+          apiKey,
+          model,
+          prompt,
+          isJson,
+          base64Image,
+          mimeType,
+          temperature,
+          timeoutMs,
+          maxTokens
+        });
+      }
+      default:
+        throw new Error(`Unknown provider: ${provider}`);
+    }
+  }
+
+  async function callTaskAI(task, prompt, options = {}) {
+    const keys = getProviderKeys();
+    const chain = TASK_CHAINS[task] || TASK_CHAINS.content_gen;
+    const configuredChain = chain.filter(p => Boolean(keys[p]));
+
+    if (configuredChain.length === 0) {
+      throw new Error('No AI providers configured.');
+    }
+
+    const errors = [];
+    for (const provider of configuredChain) {
+      try {
+        return await invokeProvider(provider, task, prompt, options);
+      } catch (err) {
+        console.warn(`[AI Router][${task}] ${provider} failed:`, err.message);
+        errors.push(`${provider}: ${err.message}`);
+      }
+    }
+    throw new Error(`All AI providers failed for ${task}: ${errors.join(' | ')}`);
+  }
+
+  // =========================================================================
+  // 2. CONSISTENT SINGLE-MODEL VECTOR EMBEDDING (GEMINI EMBEDDINGS ONLY)
+  // =========================================================================
+  async function generateEmbedding(text, taskType = 'RETRIEVAL_DOCUMENT') {
+    const keys = getProviderKeys();
+    if (!keys.gemini) return null;
+
+    const cleanText = String(text || '').trim().slice(0, 6000);
+    if (!cleanText) return null;
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${EMBEDDING_MODEL}:embedContent`;
+    const body = {
+      model: `models/${EMBEDDING_MODEL}`,
+      content: { parts: [{ text: cleanText }] },
+      taskType,
+      outputDimensionality: EMBEDDING_DIMENSION
+    };
+
+    try {
+      const res = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': keys.gemini
+        },
+        body: JSON.stringify(body)
+      }, 8000);
+
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        console.warn(`[Embedding] ${EMBEDDING_MODEL} HTTP ${res.status}: ${txt.slice(0, 150)}`);
+        return null;
+      }
+
+      const json = await res.json();
+      const values = json.embedding?.values;
+      if (!Array.isArray(values) || values.length !== EMBEDDING_DIMENSION) {
+        return null;
+      }
+      return values;
+    } catch (err) {
+      console.warn('[Embedding] Failed cleanly (keyword search remains active):', err.message);
+      return null;
+    }
+  }
+
+  // =========================================================================
+  // 3. PRE-COMPUTED SEARCH INDEX DOCUMENTS & COMPACT OVERVIEW MAP
+  // =========================================================================
+  function buildListingIndexPayload(dirDocId, dirData, listing) {
+    const dirSlug = dirData.directory || dirDocId;
+    const listingSlug = listing.slug || slugify(listing.name);
+    const docId = makeSafeDocId(`dir_${dirSlug}__${listingSlug}`);
+
+    const nicheDisplay = String(dirData.nicheDisplay || dirData.niche || '').trim();
+    const nicheSlug = String(dirData.nicheSlug || slugify(nicheDisplay)).trim();
+    const locMeta = extractLocationMetadata(
+      dirData.locationDisplay || dirData.location || '',
+      dirData.county,
+      dirData.subCounty
+    );
+
+    const gated = isListingLocked ? isListingLocked(listing) : false;
+    const cleanPhone = gated ? '' : String(listing.phone || '').replace(/[^0-9+]/g, '');
+    const phoneDisplay = gated ? '' : String(listing.phoneDisplay || listing.phone || '').trim();
+    const cleanWhatsapp = gated ? '' : String(listing.whatsapp || listing.phone || '').replace(/[^0-9]/g, '');
+
+    const { minPriceKES, maxPriceKES, topBookingItems } = extractPriceBounds(listing);
+    const bookingsEnabled = !gated && listing.bookingsEnabled === true;
+
+    const nicheFeatures = flattenNicheSpecific(listing.nicheSpecific);
+    const rawSummary = gated ? stripPhones(listing.summary || '') : String(listing.summary || '');
+    const rawOwnerStory = gated ? stripPhones(listing.ownerStory || '') : String(listing.ownerStory || '');
+    const rawDirections = gated ? stripPhones(listing.directions || '') : String(listing.directions || '');
+
+    const directoryUrl = `/${dirSlug}/`;
+    const url = `/${dirSlug}/${listingSlug}/`;
+
+    const hindiHint = hasHindiLocation(locMeta.locationDisplay)
+      ? ' (Hindi town in Lamu County, Kenya)'
+      : (locMeta.county ? ` (${locMeta.county}, Kenya)` : ', Kenya');
+
+    const bookingText = topBookingItems.length
+      ? topBookingItems.map(i => `${i.name}${i.priceKES > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`).join('; ')
+      : '';
+
+    const priceLine = minPriceKES > 0
+      ? (maxPriceKES > minPriceKES ? `KES ${minPriceKES} - ${maxPriceKES}` : `From KES ${minPriceKES}`)
+      : (listing.priceCategory || 'Contact for pricing');
+
+    const contactLine = gated
+      ? 'Contacts: Subscription lapsed (refer visitor to Kedirectory Helpline)'
+      : `Phone: ${phoneDisplay || 'N/A'} | Tel: ${cleanPhone || 'N/A'} | WhatsApp: ${cleanWhatsapp || 'N/A'}`;
+
+    const factSheet = [
+      `Name: ${listing.name || 'Unnamed'}`,
+      `Category: ${nicheDisplay} | Location: ${locMeta.locationDisplay}${hindiHint}`,
+      `Page URL: ${BASE_URL}${url} | Directory: ${BASE_URL}${directoryUrl}`,
+      `Price: ${priceLine} | Bookings Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
+      bookingText ? `Bookable Items/Prices: ${bookingText}` : '',
+      nicheFeatures.length ? `Features: ${nicheFeatures.slice(0, 14).join(', ')}` : '',
+      rawSummary ? `Summary: ${rawSummary.slice(0, 260)}` : '',
+      rawOwnerStory ? `Owner Story: ${rawOwnerStory.slice(0, 220)}` : '',
+      rawDirections ? `Directions: ${rawDirections.slice(0, 140)}` : '',
+      contactLine
+    ].filter(Boolean).join('\n');
+
+    const semanticSourceText = [
+      listing.name || '',
+      nicheDisplay,
+      nicheSlug.replace(/-/g, ' '),
+      `${locMeta.locationDisplay}${hindiHint}`,
+      locMeta.locationAliases.join(' '),
+      listing.priceCategory || '',
+      minPriceKES > 0 ? `price KES ${minPriceKES} ${maxPriceKES}` : '',
+      nicheFeatures.join(' '),
+      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      rawSummary,
+      rawOwnerStory.slice(0, 300),
+      rawDirections
+    ].filter(Boolean).join(' | ');
+
+    const baseTokens = normalizeTextTokens([
+      listing.name,
+      nicheDisplay,
+      nicheSlug.replace(/-/g, ' '),
+      locMeta.locationDisplay,
+      locMeta.county,
+      locMeta.locationAliases.join(' '),
+      listing.priceCategory,
+      nicheFeatures.join(' '),
+      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      rawSummary,
+      bookingsEnabled ? 'book booking reserve' : ''
+    ].join(' '));
+
+    const searchTokens = expandWithSynonyms(baseTokens, 150);
+    const embeddingHash = crypto.createHash('sha256').update(semanticSourceText).digest('hex');
+
+    return {
+      docId,
+      semanticSourceText,
+      record: {
+        entityType: 'listing',
+        sourceId: dirDocId,
+        directorySlug: dirSlug,
+        listingId: listing.id || listingSlug,
+        slug: listingSlug,
+        name: String(listing.name || '').trim(),
+        url,
+        directoryUrl,
+        nicheSlug,
+        nicheDisplay,
+        locationSlug: locMeta.locationSlug,
+        locationDisplay: locMeta.locationDisplay,
+        county: locMeta.county,
+        locationAliases: locMeta.locationAliases,
+        minPriceKES,
+        maxPriceKES,
+        priceCategory: String(listing.priceCategory || '').trim(),
+        bookingsEnabled,
+        verified: listing.verified === true,
+        isGated: gated,
+        directoryPosition: Number.isFinite(Number(listing.directoryPosition)) ? Number(listing.directoryPosition) : 999,
+        phone: cleanPhone,
+        phoneDisplay,
+        whatsapp: cleanWhatsapp,
+        topBookingItems,
+        searchTokens,
+        factSheet,
+        embeddingHash,
+        updatedAt: new Date().toISOString()
+      }
+    };
+  }
+
+  function buildBusinessIndexPayload(bizId, bizData) {
+    const bizSlug = bizId;
+    const docId = makeSafeDocId(`biz_${bizSlug}`);
+
+    const nicheDisplay = String(bizData.category || 'Local Business').trim();
+    const nicheSlug = String(bizData.nicheSlug || slugify(nicheDisplay)).trim();
+    const locMeta = extractLocationMetadata(bizData.location || '', bizData.county, bizData.subCounty);
+
+    const gated = isListingLocked ? isListingLocked(bizData) : false;
+    const cleanPhone = gated ? '' : String(bizData.phone || '').replace(/[^0-9+]/g, '');
+    const phoneDisplay = gated ? '' : String(bizData.phoneDisplay || bizData.phone || '').trim();
+    const cleanWhatsapp = gated ? '' : String(bizData.whatsapp || bizData.phone || '').replace(/[^0-9]/g, '');
+
+    const { minPriceKES, maxPriceKES, topBookingItems } = extractPriceBounds(bizData);
+    const bookingsEnabled = !gated && bizData.bookingsEnabled === true && Boolean(bizData.ownerUid);
+
+    const services = Array.isArray(bizData.services) ? bizData.services.filter(Boolean) : [];
+    const rawDesc = gated ? stripPhones(bizData.description || bizData.tagline || '') : String(bizData.description || bizData.tagline || '');
+    const rawStory = gated ? stripPhones(bizData.ownerStory || bizData.blogOwnerStory || '') : String(bizData.ownerStory || bizData.blogOwnerStory || '');
+    const rawDirections = gated ? stripPhones(bizData.directions || '') : String(bizData.directions || '');
+
+    const url = `/business/${bizSlug}/`;
+    const hindiHint = hasHindiLocation(locMeta.locationDisplay)
+      ? ' (Hindi town in Lamu County, Kenya)'
+      : (locMeta.county ? ` (${locMeta.county}, Kenya)` : ', Kenya');
+
+    const bookingText = topBookingItems.length
+      ? topBookingItems.map(i => `${i.name}${i.priceKES > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`).join('; ')
+      : '';
+
+    const priceLine = minPriceKES > 0
+      ? (maxPriceKES > minPriceKES ? `KES ${minPriceKES} - ${maxPriceKES}` : `From KES ${minPriceKES}`)
+      : 'Contact for pricing';
+
+    const contactLine = gated
+      ? 'Contacts: Subscription lapsed (refer visitor to Kedirectory Helpline)'
+      : `Phone: ${phoneDisplay || 'N/A'} | Tel: ${cleanPhone || 'N/A'} | WhatsApp: ${cleanWhatsapp || 'N/A'}`;
+
+    const factSheet = [
+      `Name: ${bizData.name || 'Unnamed'}`,
+      `Category: ${nicheDisplay} | Location: ${locMeta.locationDisplay}${hindiHint}`,
+      `Page URL: ${BASE_URL}${url}`,
+      `Price: ${priceLine} | Bookings Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
+      bookingText ? `Bookable Items/Prices: ${bookingText}` : '',
+      services.length ? `Services: ${services.slice(0, 14).join(', ')}` : '',
+      rawDesc ? `Summary: ${rawDesc.slice(0, 260)}` : '',
+      rawStory ? `Owner Story: ${rawStory.slice(0, 220)}` : '',
+      rawDirections ? `Directions: ${rawDirections.slice(0, 140)}` : '',
+      contactLine
+    ].filter(Boolean).join('\n');
+
+    const semanticSourceText = [
+      bizData.name || '',
+      nicheDisplay,
+      nicheSlug.replace(/-/g, ' '),
+      `${locMeta.locationDisplay}${hindiHint}`,
+      locMeta.locationAliases.join(' '),
+      services.join(' '),
+      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      rawDesc,
+      rawStory.slice(0, 300),
+      rawDirections
+    ].filter(Boolean).join(' | ');
+
+    const baseTokens = normalizeTextTokens([
+      bizData.name,
+      nicheDisplay,
+      nicheSlug.replace(/-/g, ' '),
+      locMeta.locationDisplay,
+      locMeta.locationAliases.join(' '),
+      services.join(' '),
+      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      rawDesc,
+      bookingsEnabled ? 'book booking reserve' : ''
+    ].join(' '));
+
+    const searchTokens = expandWithSynonyms(baseTokens, 150);
+    const embeddingHash = crypto.createHash('sha256').update(semanticSourceText).digest('hex');
+
+    return {
+      docId,
+      semanticSourceText,
+      record: {
+        entityType: 'business',
+        sourceId: bizId,
+        directorySlug: '',
+        listingId: bizId,
+        slug: bizSlug,
+        name: String(bizData.name || '').trim(),
+        url,
+        directoryUrl: '',
+        nicheSlug,
+        nicheDisplay,
+        locationSlug: locMeta.locationSlug,
+        locationDisplay: locMeta.locationDisplay,
+        county: locMeta.county,
+        locationAliases: locMeta.locationAliases,
+        minPriceKES,
+        maxPriceKES,
+        priceCategory: '',
+        bookingsEnabled,
+        verified: bizData.verified === true,
+        isGated: gated,
+        directoryPosition: 100,
+        phone: cleanPhone,
+        phoneDisplay,
+        whatsapp: cleanWhatsapp,
+        topBookingItems,
+        searchTokens,
+        factSheet,
+        embeddingHash,
+        updatedAt: new Date().toISOString()
+      }
+    };
+  }
+
+  async function writeSearchIndexBatch(items) {
+    if (!items || items.length === 0) return;
+
+    // Fetch existing docs in chunks to skip unchanged embeddings
+    const existingHashes = new Map();
+    const docRefs = items.map(it => db.collection('searchIndex').doc(it.docId));
+    for (let i = 0; i < docRefs.length; i += 200) {
+      const slice = docRefs.slice(i, i + 200);
+      const snaps = await db.getAll(...slice);
+      snaps.forEach(snap => {
+        if (snap.exists) {
+          const d = snap.data();
+          if (d.embeddingHash && d.embedding) {
+            existingHashes.set(snap.id, { hash: d.embeddingHash, embedding: d.embedding });
+          }
+        }
+      });
+    }
+
+    // Generate embeddings only when text changed or embedding missing (5 at a time)
+    const enriched = [];
+    for (let i = 0; i < items.length; i += 5) {
+      const chunk = items.slice(i, i + 5);
+      const processed = await Promise.all(chunk.map(async (item) => {
+        const cached = existingHashes.get(item.docId);
+        if (cached && cached.hash === item.record.embeddingHash) {
+          return { docId: item.docId, data: { ...item.record, embedding: cached.embedding } };
+        }
+        const vec = await generateEmbedding(item.semanticSourceText, 'RETRIEVAL_DOCUMENT');
+        const data = { ...item.record };
+        if (vec && typeof FieldValue.vector === 'function') {
+          data.embedding = FieldValue.vector(vec);
+        }
+        return { docId: item.docId, data };
+      }));
+      enriched.push(...processed);
+    }
+
+    // Commit in 400-doc Firestore batches
+    for (let i = 0; i < enriched.length; i += 400) {
+      const batch = db.batch();
+      const slice = enriched.slice(i, i + 400);
+      slice.forEach(({ docId, data }) => {
+        batch.set(db.collection('searchIndex').doc(docId), data);
+      });
+      await batch.commit();
+    }
+  }
+
+  async function deleteStaleSourceDocs(sourceId, keepDocIds) {
+    const snap = await db.collection('searchIndex').where('sourceId', '==', sourceId).get();
+    const toDelete = [];
+    snap.forEach(doc => {
+      if (!keepDocIds.has(doc.id)) toDelete.push(doc.ref);
+    });
+    for (let i = 0; i < toDelete.length; i += 400) {
+      const batch = db.batch();
+      toDelete.slice(i, i + 400).forEach(ref => batch.delete(ref));
+      await batch.commit();
+    }
+  }
+
+  async function rebuildDirectoryOverview() {
+    const [dirsSnap, bizSnap] = await Promise.all([
+      db.collection('directories').where('status', '==', 'published').get(),
+      db.collection('businesses').where('status', '==', 'published').get()
+    ]);
+
+    const locationMap = new Map();
+    const nicheMap = new Map();
+    const directoryLinks = [];
+    let totalListings = 0;
+    let totalBusinesses = 0;
+
+    dirsSnap.forEach(doc => {
+      const d = doc.data();
+      const listings = Array.isArray(d.listings) ? d.listings : [];
+      if (listings.length === 0) return;
+
+      totalListings += listings.length;
+      const locName = String(d.locationDisplay || d.location || '').trim();
+      const locSlug = slugify(locName);
+      const nicheName = String(d.nicheDisplay || d.niche || '').trim();
+      const nicheSlug = String(d.nicheSlug || slugify(nicheName)).trim();
+      const url = `/${d.directory || doc.id}/`;
+
+      directoryLinks.push({
+        slug: d.directory || doc.id,
+        niche: nicheName,
+        nicheSlug,
+        location: locName,
+        locationSlug: locSlug,
+        count: listings.length,
+        url
+      });
+
+      if (locSlug) {
+        if (!locationMap.has(locSlug)) {
+          locationMap.set(locSlug, { slug: locSlug, name: locName, count: 0, niches: new Set() });
+        }
+        const entry = locationMap.get(locSlug);
+        entry.count += listings.length;
+        if (nicheName) entry.niches.add(nicheName);
+      }
+
+      if (nicheSlug) {
+        if (!nicheMap.has(nicheSlug)) {
+          nicheMap.set(nicheSlug, { slug: nicheSlug, name: nicheName, count: 0 });
+        }
+        nicheMap.get(nicheSlug).count += listings.length;
+      }
+    });
+
+    bizSnap.forEach(doc => {
+      const b = doc.data();
+      totalBusinesses += 1;
+      const locName = String(b.location || '').trim();
+      const locSlug = slugify(locName);
+      const nicheName = String(b.category || 'Local Business').trim();
+      const nicheSlug = String(b.nicheSlug || slugify(nicheName)).trim();
+
+      if (locSlug) {
+        if (!locationMap.has(locSlug)) {
+          locationMap.set(locSlug, { slug: locSlug, name: locName, count: 0, niches: new Set() });
+        }
+        const entry = locationMap.get(locSlug);
+        entry.count += 1;
+        if (nicheName) entry.niches.add(nicheName);
+      }
+      if (nicheSlug) {
+        if (!nicheMap.has(nicheSlug)) {
+          nicheMap.set(nicheSlug, { slug: nicheSlug, name: nicheName, count: 0 });
+        }
+        nicheMap.get(nicheSlug).count += 1;
+      }
+    });
+
+    const locations = Array.from(locationMap.values())
+      .map(l => ({ slug: l.slug, name: l.name, count: l.count, niches: Array.from(l.niches) }))
+      .sort((a, b) => b.count - a.count);
+
+    const niches = Array.from(nicheMap.values()).sort((a, b) => b.count - a.count);
+
+    const topDirLines = directoryLinks
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 25)
+      .map(d => `- ${d.niche} in ${d.location} (${d.count}): ${BASE_URL}${d.url}`);
+
+    const compactPromptSummary = [
+      `Kedirectory Coverage: ${totalListings} directory listings across ${directoryLinks.length} directories + ${totalBusinesses} standalone business pages.`,
+      `Towns covered (${locations.length}): ${locations.slice(0, 30).map(l => `${l.name} (${l.count})`).join(', ')}`,
+      `Categories covered (${niches.length}): ${niches.slice(0, 25).map(n => `${n.name} (${n.count})`).join(', ')}`,
+      topDirLines.length ? `Top Directories:\n${topDirLines.join('\n')}` : ''
+    ].filter(Boolean).join('\n');
+
+    const overviewDoc = {
+      totalListings,
+      totalBusinesses,
+      totalDirectories: directoryLinks.length,
+      locations,
+      niches,
+      directoryLinks: directoryLinks.slice(0, 200),
+      compactPromptSummary,
+      lastUpdated: new Date().toISOString()
+    };
+
+    await db.collection('system').doc('directory_overview').set(overviewDoc);
+    return overviewDoc;
+  }
+
+  async function syncSingleDirectory(dirId, dirData) {
+    if (!dirData || dirData.status !== 'published' || !Array.isArray(dirData.listings) || dirData.listings.length === 0) {
+      await deleteStaleSourceDocs(dirId, new Set());
+      return 0;
+    }
+
+    const items = dirData.listings
+      .filter(l => l && l.name)
+      .map(l => buildListingIndexPayload(dirId, dirData, l));
+
+    const keepIds = new Set(items.map(i => i.docId));
+    await writeSearchIndexBatch(items);
+    await deleteStaleSourceDocs(dirId, keepIds);
+    return items.length;
+  }
+
+  async function syncSingleBusiness(bizId, bizData) {
+    if (!bizData || bizData.status !== 'published' || !bizData.name) {
+      await deleteStaleSourceDocs(bizId, new Set());
+      return 0;
+    }
+
+    const item = buildBusinessIndexPayload(bizId, bizData);
+    await writeSearchIndexBatch([item]);
+    await deleteStaleSourceDocs(bizId, new Set([item.docId]));
+    return 1;
+  }
+
+  async function rebuildAllSearchIndex() {
+    const [dirsSnap, bizSnap] = await Promise.all([
+      db.collection('directories').get(),
+      db.collection('businesses').get()
+    ]);
+
+    const allItems = [];
+    const expectedIds = new Set();
+    let publishedDirCount = 0;
+    let listingsIndexed = 0;
+    let businessesIndexed = 0;
+
+    dirsSnap.forEach(doc => {
+      const d = doc.data();
+      if (d.status === 'published' && Array.isArray(d.listings) && d.listings.length > 0) {
+        publishedDirCount += 1;
+        d.listings.forEach(l => {
+          if (!l || !l.name) return;
+          const payload = buildListingIndexPayload(doc.id, d, l);
+          allItems.push(payload);
+          expectedIds.add(payload.docId);
+          listingsIndexed += 1;
+        });
+      }
+    });
+
+    bizSnap.forEach(doc => {
+      const b = doc.data();
+      if (b.status === 'published' && b.name) {
+        const payload = buildBusinessIndexPayload(doc.id, b);
+        allItems.push(payload);
+        expectedIds.add(payload.docId);
+        businessesIndexed += 1;
+      }
+    });
+
+    await writeSearchIndexBatch(allItems);
+
+    // Prune deleted or unpublished entries
+    const existingSnap = await db.collection('searchIndex').select().get();
+    const staleRefs = [];
+    existingSnap.forEach(doc => {
+      if (!expectedIds.has(doc.id)) staleRefs.push(doc.ref);
+    });
+    for (let i = 0; i < staleRefs.length; i += 400) {
+      const batch = db.batch();
+      staleRefs.slice(i, i + 400).forEach(ref => batch.delete(ref));
+      await batch.commit();
+    }
+
+    await rebuildDirectoryOverview();
+
+    // Update lightweight status doc for backwards visibility
+    await db.collection('system').doc('semantic_index').set({
+      mode: 'hybrid_searchIndex_v1',
+      lastUpdated: new Date().toISOString(),
+      totalDirectories: publishedDirCount,
+      listingsIndexed,
+      businessesIndexed
+    });
+
+    return {
+      success: true,
+      count: publishedDirCount,
+      listingsIndexed,
+      businessesIndexed
+    };
+  }
+
+  // =========================================================================
+  // 4. CONVERSATION-AWARE QUERY REWRITER (WITH INSTANT LOCAL FALLBACK)
+  // =========================================================================
+  function localFallbackRewrite(question, chatHistory, overview) {
+    const raw = String(question || '').trim();
+    const recentUserText = Array.isArray(chatHistory)
+      ? chatHistory.filter(m => m.role === 'user').slice(-2).map(m => m.text).join(' ')
+      : '';
+    const combined = `${raw} ${recentUserText}`.toLowerCase();
+
+    // Typo normalizer for common Kenyan mobile queries
+    const normalizedRaw = raw
+      .replace(/\bgethuse\b|\bgesthouse\b|\bguesthuse\b/gi, 'guesthouse')
+      .replace(/\bhidi\b|\bhindii\b/gi, 'hindi')
+      .replace(/\bmombassa\b/gi, 'mombasa')
+      .replace(/\bnairobii\b/gi, 'nairobi')
+      .replace(/\bmalindii\b/gi, 'malindi');
+
+    const tokens = normalizeTextTokens(normalizedRaw);
+    const expanded = expandWithSynonyms(tokens, 24);
+
+    let matchedLocation = null;
+    if (overview && Array.isArray(overview.locations)) {
+      for (const loc of overview.locations) {
+        const slug = String(loc.slug || '').toLowerCase();
+        const name = String(loc.name || '').toLowerCase();
+        if (slug && (new RegExp(`\\b${slug}\\b`, 'i').test(combined) || new RegExp(`\\b${name}\\b`, 'i').test(combined))) {
+          matchedLocation = slug;
+          break;
+        }
+      }
+    }
+
+    let matchedNiche = null;
+    if (overview && Array.isArray(overview.niches)) {
+      for (const n of overview.niches) {
+        const slug = String(n.slug || '').toLowerCase();
+        const name = String(n.name || '').toLowerCase();
+        if (slug && (combined.includes(name) || combined.includes(slug.replace(/-/g, ' ')))) {
+          matchedNiche = slug;
+          break;
+        }
+      }
+    }
+
+    // Price extraction e.g. "under 3000", "below 2,500", "chini ya 2000", "max 5k"
+    let maxPriceKES = null;
+    const kMatch = combined.match(/(?:under|below|less than|max|budget|chini ya)\s*(?:kes|ksh)?\s*(\d+(?:\.\d+)?)\s*k\b/i);
+    const numMatch = combined.match(/(?:under|below|less than|max|budget|chini ya)\s*(?:kes|ksh)?\s*([\d,]{3,7})\b/i);
+    if (kMatch) {
+      maxPriceKES = Math.round(parseFloat(kMatch[1]) * 1000);
+    } else if (numMatch) {
+      maxPriceKES = parseInt(numMatch[1].replace(/,/g, ''), 10);
+    }
+
+    const needsGlobalOverview = /\b(which towns|what towns|what locations|where do you cover|which counties|what categories|all categories|how many listings|how many businesses|what do you have)\b/i.test(raw);
+
+    const standaloneQuery = recentUserText && /^(what|how|which|where|and|their|those|that|it|any|do they|price|contact|whatsapp|phone|number)\b/i.test(raw)
+      ? `${recentUserText} — ${normalizedRaw}`
+      : normalizedRaw;
+
+    return {
+      standaloneQuery,
+      location: matchedLocation,
+      niche: matchedNiche,
+      maxPriceKES,
+      amenities: [],
+      needsGlobalOverview,
+      keywords: expanded.slice(0, 12)
+    };
+  }
+
+  async function rewriteUserQuery(question, chatHistory, overview) {
+    const fallback = localFallbackRewrite(question, chatHistory, overview);
+    const knownLocations = (overview?.locations || []).slice(0, 35).map(l => `${l.name} [slug:${l.slug}]`).join(', ');
+    const knownNiches = (overview?.niches || []).slice(0, 35).map(n => `${n.name} [slug:${n.slug}]`).join(', ');
+
+    const historyLines = Array.isArray(chatHistory) && chatHistory.length > 0
+      ? chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
+      : 'None';
+
+    const prompt = `You are a fast search query parser for Kedirectory (Kenya business & accommodation directory).
+ACTIVE TOWNS: ${knownLocations || 'Hindi, Lamu, Mombasa, Nairobi'}
+ACTIVE CATEGORIES: ${knownNiches || 'Guesthouse, Hotel, Apartment, Restaurant, School, Health'}
+
+RECENT CHAT:
+${historyLines}
+
+CURRENT MESSAGE: "${question}"
+
+RULES:
+1. Resolve follow-up pronouns ("their WhatsApp", "which of those has Wi-Fi?", "how much there?") using RECENT CHAT into a clear standaloneQuery.
+2. Fix spelling/mobile typos (e.g. "gethuse in hidi" -> "guesthouse in Hindi, Lamu County").
+3. CRITICAL: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya — NEVER Hindi language and NEVER Malindi.
+4. Translate Swahili/Sheng terms (malazi=guesthouse, choma=restaurant, bei nafuu=budget, daktari=clinic, shule=school, kinyozi=barbershop).
+5. Pick matching town slug from ACTIVE TOWNS (or null) and category slug from ACTIVE CATEGORIES (or null).
+6. Extract maxPriceKES as an integer if user gave a budget cap (e.g. "under 3k" -> 3000), else null.
+7. Set needsGlobalOverview=true ONLY if user asks about overall coverage/counts/towns/categories (e.g. "which towns do you cover?").
+8. Provide 6-12 clean lowercase keywords (include synonyms, NO stopwords).
+
+Return ONLY valid JSON:
+{
+  "standaloneQuery": "...",
+  "location": "slug_or_null",
+  "niche": "slug_or_null",
+  "maxPriceKES": null,
+  "amenities": ["..."],
+  "needsGlobalOverview": false,
+  "keywords": ["..."]
+}`;
+
+    try {
+      const rawJson = await callTaskAI('query_rewrite', prompt, {
+        isJson: true,
+        temperature: 0.1,
+        timeoutMs: 2800,
+        maxTokens: 240
+      });
+      const match = rawJson.match(/\{[\s\S]*\}/);
+      if (!match) return fallback;
+      const parsed = JSON.parse(match[0]);
+
+      const kwRaw = Array.isArray(parsed.keywords) ? parsed.keywords : fallback.keywords;
+      const cleanKeywords = expandWithSynonyms(normalizeTextTokens(kwRaw.join(' ')), 24);
+
+      const validLocSlugs = new Set((overview?.locations || []).map(l => l.slug));
+      const validNicheSlugs = new Set((overview?.niches || []).map(n => n.slug));
+
+      const locCandidate = parsed.location ? slugify(parsed.location) : null;
+      const nicheCandidate = parsed.niche ? slugify(parsed.niche) : null;
+
+      return {
+        standaloneQuery: String(parsed.standaloneQuery || fallback.standaloneQuery).trim(),
+        location: (locCandidate && validLocSlugs.has(locCandidate)) ? locCandidate : fallback.location,
+        niche: (nicheCandidate && validNicheSlugs.has(nicheCandidate)) ? nicheCandidate : fallback.niche,
+        maxPriceKES: Number.isFinite(Number(parsed.maxPriceKES)) && Number(parsed.maxPriceKES) > 0
+          ? Math.round(Number(parsed.maxPriceKES))
+          : fallback.maxPriceKES,
+        amenities: Array.isArray(parsed.amenities) ? normalizeTextTokens(parsed.amenities.join(' ')) : [],
+        needsGlobalOverview: Boolean(parsed.needsGlobalOverview || fallback.needsGlobalOverview),
+        keywords: cleanKeywords.length > 0 ? cleanKeywords.slice(0, 24) : fallback.keywords.slice(0, 24)
+      };
+    } catch (err) {
+      console.warn('[QueryRewriter] Using instant local fallback:', err.message);
+      return fallback;
+    }
+  }
+
+  // =========================================================================
+  // 5. DUAL HYBRID RETRIEVAL + RRF FUSION + BUSINESS RULES
+  // =========================================================================
+  async function runVectorArm(rewritten) {
+    const queryVec = await generateEmbedding(rewritten.standaloneQuery, 'RETRIEVAL_QUERY');
+    if (!queryVec || typeof FieldValue.vector !== 'function') return [];
+
+    const vectorVal = FieldValue.vector(queryVec);
+    const colRef = db.collection('searchIndex');
+
+    const runFindNearest = async (baseQuery, limitCount) => {
+      const snap = await baseQuery
+        .findNearest('embedding', vectorVal, {
+          limit: limitCount,
+          distanceMeasure: 'COSINE',
+          distanceResultField: 'vectorDistance'
+        })
+        .get();
+      const rows = [];
+      snap.forEach(doc => rows.push({ id: doc.id, ...doc.data() }));
+      return rows;
+    };
+
+    try {
+      let filteredRows = [];
+      if (rewritten.location && rewritten.niche) {
+        try {
+          filteredRows = await runFindNearest(
+            colRef.where('locationSlug', '==', rewritten.location).where('nicheSlug', '==', rewritten.niche),
+            15
+          );
+        } catch (idxErr) {
+          console.warn('[VectorArm] Composite location+niche vector index fallback:', idxErr.message);
+        }
+      } else if (rewritten.location) {
+        try {
+          filteredRows = await runFindNearest(colRef.where('locationSlug', '==', rewritten.location), 18);
+        } catch (idxErr) {
+          console.warn('[VectorArm] Composite location vector index fallback:', idxErr.message);
+        }
+      } else if (rewritten.niche) {
+        try {
+          filteredRows = await runFindNearest(colRef.where('nicheSlug', '==', rewritten.niche), 18);
+        } catch (idxErr) {
+          console.warn('[VectorArm] Composite niche vector index fallback:', idxErr.message);
+        }
+      }
+
+      if (filteredRows.length >= 6) return filteredRows;
+
+      const globalRows = await runFindNearest(colRef, 20);
+      const merged = new Map();
+      filteredRows.forEach(r => merged.set(r.id, r));
+      globalRows.forEach(r => {
+        if (!merged.has(r.id)) merged.set(r.id, r);
+      });
+      return Array.from(merged.values());
+    } catch (err) {
+      console.warn('[VectorArm] Vector search unavailable, keyword arm carrying:', err.message);
+      return [];
+    }
+  }
+
+  async function runKeywordArm(rewritten) {
+    const colRef = db.collection('searchIndex');
+    const tokens = Array.from(new Set([
+      ...(rewritten.keywords || []),
+      ...normalizeTextTokens(rewritten.standaloneQuery)
+    ])).slice(0, 25); // Strictly <= 25 (Firestore limit is 30)
+
+    const tasks = [];
+
+    if (tokens.length > 0) {
+      tasks.push(
+        colRef.where('searchTokens', 'array-contains-any', tokens).limit(40).get()
+      );
+    }
+
+    if (rewritten.location && rewritten.niche) {
+      tasks.push(
+        colRef
+          .where('locationSlug', '==', rewritten.location)
+          .where('nicheSlug', '==', rewritten.niche)
+          .limit(30)
+          .get()
+      );
+    } else if (rewritten.location) {
+      tasks.push(
+        colRef.where('locationSlug', '==', rewritten.location).limit(35).get()
+      );
+    } else if (rewritten.niche) {
+      tasks.push(
+        colRef.where('nicheSlug', '==', rewritten.niche).limit(35).get()
+      );
+    }
+
+    if (tasks.length === 0) return [];
+
+    const results = await Promise.allSettled(tasks);
+    const byId = new Map();
+    for (const res of results) {
+      if (res.status === 'fulfilled') {
+        res.value.forEach(doc => {
+          if (!byId.has(doc.id)) byId.set(doc.id, { id: doc.id, ...doc.data() });
+        });
+      }
+    }
+
+    // Rank keyword arm locally by token overlap + name match
+    const querySet = new Set(tokens);
+    const qLower = rewritten.standaloneQuery.toLowerCase();
+
+    const scored = Array.from(byId.values()).map(doc => {
+      const docTokens = Array.isArray(doc.searchTokens) ? doc.searchTokens : [];
+      let overlap = 0;
+      for (const t of docTokens) {
+        if (querySet.has(t)) overlap += 1;
+      }
+      const nameLower = (doc.name || '').toLowerCase();
+      if (nameLower && qLower.includes(nameLower)) overlap += 6;
+      if (rewritten.location && doc.locationSlug === rewritten.location) overlap += 3;
+      if (rewritten.niche && doc.nicheSlug === rewritten.niche) overlap += 3;
+      return { doc, kwScore: overlap };
+    });
+
+    scored.sort((a, b) => b.kwScore - a.kwScore);
+    return scored.map(s => s.doc);
+  }
+
+  function fuseAndRankCandidates(vectorDocs, keywordDocs, rewritten, limit = 8) {
+    const candidates = new Map();
+    const RRF_K = 60;
+
+    vectorDocs.forEach((doc, idx) => {
+      const dist = typeof doc.vectorDistance === 'number' ? doc.vectorDistance : 0.5;
+      // Ignore super weak vectors if keyword didn't match at all
+      const rrf = (1 / (RRF_K + idx + 1)) * (dist < 0.65 ? 1.25 : 0.8);
+      candidates.set(doc.id, { doc, score: rrf, fromVector: true, fromKeyword: false });
+    });
+
+    keywordDocs.forEach((doc, idx) => {
+      const rrf = 1 / (RRF_K + idx + 1);
+      if (candidates.has(doc.id)) {
+        const entry = candidates.get(doc.id);
+        entry.score += rrf * 1.15;
+        entry.fromKeyword = true;
+      } else {
+        candidates.set(doc.id, { doc, score: rrf, fromVector: false, fromKeyword: true });
+      }
+    });
+
+    const queryLower = rewritten.standaloneQuery.toLowerCase();
+    const amenityTokens = rewritten.amenities || [];
+
+    for (const entry of candidates.values()) {
+      const d = entry.doc;
+      let bonus = 0;
+
+      // Exact location / niche alignment
+      if (rewritten.location) {
+        if (d.locationSlug === rewritten.location) bonus += 0.025;
+        else if (Array.isArray(d.locationAliases) && d.locationAliases.includes(rewritten.location)) bonus += 0.012;
+        else bonus -= 0.015;
+      }
+
+      if (rewritten.niche) {
+        if (d.nicheSlug === rewritten.niche) bonus += 0.022;
+        else bonus -= 0.008;
+      }
+
+      // Budget filter boost / penalty
+      if (rewritten.maxPriceKES && d.minPriceKES > 0) {
+        if (d.minPriceKES <= rewritten.maxPriceKES) bonus += 0.020;
+        else bonus -= 0.025;
+      }
+
+      // Amenity match
+      if (amenityTokens.length > 0 && Array.isArray(d.searchTokens)) {
+        const tokenSet = new Set(d.searchTokens);
+        const hits = amenityTokens.filter(a => tokenSet.has(a)).length;
+        bonus += hits * 0.008;
+      }
+
+      // Exact business name mention
+      if (d.name && queryLower.includes(d.name.toLowerCase())) {
+        bonus += 0.04;
+      }
+
+      // Business rules: Standing Gate priority, directoryPosition, bookings/completeness
+      if (!d.isGated) {
+        bonus += 0.018;
+      } else {
+        bonus -= 0.015;
+      }
+
+      const pos = Number(d.directoryPosition);
+      if (Number.isFinite(pos) && pos >= 1 && pos <= 20) {
+        bonus += (21 - pos) * 0.0005;
+      }
+
+      if (d.bookingsEnabled) bonus += 0.004;
+      if (Array.isArray(d.topBookingItems) && d.topBookingItems.length > 0) bonus += 0.003;
+
+      entry.score += bonus;
+    }
+
+    const ranked = Array.from(candidates.values()).sort((a, b) => b.score - a.score);
+    return ranked.slice(0, limit).map(r => r.doc);
+  }
+
+  // =========================================================================
+  // 6. HOMEPAGE HYBRID CONCIERGE ENTRYPOINT
+  // =========================================================================
+  async function answerHomepageQuery({ question, chatHistory = [] }) {
+    const overviewSnap = await db.collection('system').doc('directory_overview').get();
+    if (!overviewSnap.exists) {
+      return {
+        answer: 'My search index is currently being updated. Please try again in a few minutes.'
+      };
+    }
+    const overview = overviewSnap.data();
+
+    const rewritten = await rewriteUserQuery(question, chatHistory, overview);
+
+    const [vectorRes, keywordRes] = await Promise.allSettled([
+      runVectorArm(rewritten),
+      runKeywordArm(rewritten)
+    ]);
+
+    const vectorDocs = vectorRes.status === 'fulfilled' ? vectorRes.value : [];
+    const keywordDocs = keywordRes.status === 'fulfilled' ? keywordRes.value : [];
+    const winners = fuseAndRankCandidates(vectorDocs, keywordDocs, rewritten, 7);
+
+    const historyText = Array.isArray(chatHistory) && chatHistory.length > 0
+      ? 'PREVIOUS CONVERSATION:\n' + chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
+      : '';
+
+    const includeOverview = rewritten.needsGlobalOverview || winners.length < 2;
+    const overviewBlock = includeOverview
+      ? `\nDIRECTORY OVERVIEW MAP:\n${overview.compactPromptSummary || ''}\n`
+      : '';
+
+    const listingsBlock = winners.length > 0
+      ? winners.map((w, i) => `[Result ${i + 1}]\n${w.factSheet}`).join('\n\n')
+      : 'No exact matching listings were found in the index for this query.';
+
+    const prompt = `You are the Kedirectory Global Assistant, an expert, friendly, and intelligent AI concierge for Kenya.
+${historyText}${overviewBlock}
+TOP MATCHING LISTINGS & BUSINESSES (SOURCE OF TRUTH):
+${listingsBlock}
+
+VISITOR QUESTION: "${question}"
+INTERPRETED INTENT: "${rewritten.standaloneQuery}"
+
+STRICT FORMATTING & REASONING RULES:
+1. Answer using ONLY the facts provided above. NEVER invent phone numbers, prices, amenities, or URLs.
+2. HIGHLY IMPORTANT: Format business names and directories as clickable HTML links using the exact URLs above:
+   - Business link: <a href="${BASE_URL}/...">Business Name</a>
+   - Directory link: <a href="${BASE_URL}/.../">Directory Name</a>
+3. If the business has active contacts (Status: Active) and the visitor asks for contacts or how to reach/book them, provide clickable links:
+   - Phone: <a href="tel:...">...</a>
+   - WhatsApp: <a href="https://wa.me/...">Chat on WhatsApp</a>
+4. STANDING GATE RULE: If a listing's Status is "Gated/Lapsed", NEVER reveal or guess any phone number, WhatsApp, or booking link for it — state that contact details are temporarily unavailable and refer them to the Kedirectory Helpline at the bottom of the page.
+5. If real bookable item prices are listed (Bookable Items/Prices), mention them accurately in KES.
+6. If there is no good match above, politely say we don't have an exact match yet and suggest a nearby town or category from the Directory Overview Map with clickable links.
+7. Keep your answer warm, helpful, and concise (2-4 sentences).
+8. LOCATION CLARITY: "Hindi" ALWAYS refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+
+    const answer = await callTaskAI('chat_reply', prompt, {
+      isJson: false,
+      temperature: 0.3,
+      timeoutMs: 25000
+    });
+
+    return { answer: String(answer || '').trim() };
+  }
+
+  return {
+    callTaskAI,
+    generateEmbedding,
+    rebuildAllSearchIndex,
+    rebuildDirectoryOverview,
+    syncSingleDirectory,
+    syncSingleBusiness,
+    answerHomepageQuery,
+    stripPhones
+  };
+};
