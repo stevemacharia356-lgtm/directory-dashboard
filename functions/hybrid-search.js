@@ -4,6 +4,7 @@ const { FieldValue } = require('firebase-admin/firestore');
 const BASE_URL = 'https://kedirectory.co.ke';
 const EMBEDDING_MODEL = 'gemini-embedding-001';
 const EMBEDDING_DIMENSION = 768;
+const OVERVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'have',
@@ -55,9 +56,9 @@ const LOCATION_ALIASES = {
   malindi: ['malindi', 'kilifi', 'kilifi county'],
   watamu: ['watamu', 'kilifi', 'kilifi county', 'malindi'],
   kilifi: ['kilifi', 'kilifi county'],
-  mombasa: ['mombasa', 'msa', 'coast', 'nyali', 'bamburi', 'likoni', 'changamwe'],
+  mombasa: ['mombasa', 'msa', 'coast', 'nyali', 'bamburi', 'likoni', 'changamwe', 'mtwapa'],
   diani: ['diani', 'ukunda', 'kwale', 'kwale county'],
-  nairobi: ['nairobi', 'nbi', 'kanairo'],
+  nairobi: ['nairobi', 'nbi', 'kanairo', 'westlands', 'kilimani', 'karen', 'kasarani'],
   kisumu: ['kisumu', 'kisumu county', 'ksm'],
   nakuru: ['nakuru', 'nakuru county', 'nax'],
   eldoret: ['eldoret', 'uasin gishu'],
@@ -241,6 +242,20 @@ function flattenNicheSpecific(nicheSpecific) {
 
 module.exports = function createHybridSearchModule({ functions, admin, isListingLocked }) {
   const db = admin.firestore();
+  let cachedOverview = null;
+  let cachedOverviewAt = 0;
+
+  async function getDirectoryOverview() {
+    const now = Date.now();
+    if (cachedOverview && (now - cachedOverviewAt) < OVERVIEW_CACHE_TTL_MS) {
+      return cachedOverview;
+    }
+    const snap = await db.collection('system').doc('directory_overview').get();
+    if (!snap.exists) return null;
+    cachedOverview = snap.data();
+    cachedOverviewAt = now;
+    return cachedOverview;
+  }
 
   // =========================================================================
   // 1. MULTI-PROVIDER TASK-ROUTED AI FALLBACK MATRIX (5 PROVIDERS)
@@ -363,7 +378,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const { isJson = false, base64Image = null, mimeType = null, timeoutMs = 20000, temperature = 0.3, maxTokens } = options;
 
-    // Skip text-only Groq models if an image was attached
     if (base64Image && provider === 'groq') {
       throw new Error('Groq skipped for vision request');
     }
@@ -371,7 +385,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     switch (provider) {
       case 'groq': {
         const model = task === 'query_rewrite' || task === 'moderation_typo'
-          ? (process.env.GROQ_FAST_MODEL || 'llama-3.1-8b-instant')
+          ? (process.env.GROQ_FAST_MODEL || 'openai/gpt-oss-20b')
           : (process.env.GROQ_CHAT_MODEL || 'openai/gpt-oss-120b');
         return callOpenAICompatible({
           endpoint: 'https://api.groq.com/openai/v1/chat/completions',
@@ -763,7 +777,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
   async function writeSearchIndexBatch(items) {
     if (!items || items.length === 0) return;
 
-    // Fetch existing docs in chunks to skip unchanged embeddings
     const existingHashes = new Map();
     const docRefs = items.map(it => db.collection('searchIndex').doc(it.docId));
     for (let i = 0; i < docRefs.length; i += 200) {
@@ -779,7 +792,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       });
     }
 
-    // Generate embeddings only when text changed or embedding missing (5 at a time)
     const enriched = [];
     for (let i = 0; i < items.length; i += 5) {
       const chunk = items.slice(i, i + 5);
@@ -798,7 +810,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       enriched.push(...processed);
     }
 
-    // Commit in 400-doc Firestore batches
     for (let i = 0; i < enriched.length; i += 400) {
       const batch = db.batch();
       const slice = enriched.slice(i, i + 400);
@@ -927,6 +938,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     };
 
     await db.collection('system').doc('directory_overview').set(overviewDoc);
+    cachedOverview = overviewDoc;
+    cachedOverviewAt = Date.now();
     return overviewDoc;
   }
 
@@ -996,7 +1009,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     await writeSearchIndexBatch(allItems);
 
-    // Prune deleted or unpublished entries
     const existingSnap = await db.collection('searchIndex').select().get();
     const staleRefs = [];
     existingSnap.forEach(doc => {
@@ -1010,7 +1022,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     await rebuildDirectoryOverview();
 
-    // Update lightweight status doc for backwards visibility
     await db.collection('system').doc('semantic_index').set({
       mode: 'hybrid_searchIndex_v1',
       lastUpdated: new Date().toISOString(),
@@ -1028,7 +1039,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
   }
 
   // =========================================================================
-  // 4. CONVERSATION-AWARE QUERY REWRITER (WITH INSTANT LOCAL FALLBACK)
+  // 4. CONVERSATION-AWARE QUERY REWRITER + ZERO-READ INTENT GATE
   // =========================================================================
   function localFallbackRewrite(question, chatHistory, overview) {
     const raw = String(question || '').trim();
@@ -1037,7 +1048,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       : '';
     const combined = `${raw} ${recentUserText}`.toLowerCase();
 
-    // Typo normalizer for common Kenyan mobile queries
     const normalizedRaw = raw
       .replace(/\bgethuse\b|\bgesthouse\b|\bguesthuse\b/gi, 'guesthouse')
       .replace(/\bhidi\b|\bhindii\b/gi, 'hindi')
@@ -1072,7 +1082,6 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       }
     }
 
-    // Price extraction e.g. "under 3000", "below 2,500", "chini ya 2000", "max 5k"
     let maxPriceKES = null;
     const kMatch = combined.match(/(?:under|below|less than|max|budget|chini ya)\s*(?:kes|ksh)?\s*(\d+(?:\.\d+)?)\s*k\b/i);
     const numMatch = combined.match(/(?:under|below|less than|max|budget|chini ya)\s*(?:kes|ksh)?\s*([\d,]{3,7})\b/i);
@@ -1082,27 +1091,84 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       maxPriceKES = parseInt(numMatch[1].replace(/,/g, ''), 10);
     }
 
-    const needsGlobalOverview = /\b(which towns|what towns|what locations|where do you cover|which counties|what categories|all categories|how many listings|how many businesses|what do you have)\b/i.test(raw);
+    const isPureGreeting = /^(hi|hello|hey|habari|mambo|niaje|sasa|jambo|good morning|good afternoon|good evening|help|start)[!.\s?]*$/i.test(raw);
+    const needsGlobalOverview = /\b(which towns|what towns|what locations|where do you cover|which counties|what categories|all categories|how many listings|how many businesses|what do you have|what does kedirectory)\b/i.test(raw);
+
+    let intentType = 'search';
+    if (isPureGreeting) intentType = 'greeting_or_vague';
+    else if (needsGlobalOverview) intentType = 'overview';
 
     const standaloneQuery = recentUserText && /^(what|how|which|where|and|their|those|that|it|any|do they|price|contact|whatsapp|phone|number)\b/i.test(raw)
       ? `${recentUserText} — ${normalizedRaw}`
       : normalizedRaw;
 
     return {
+      intentType,
       standaloneQuery,
       location: matchedLocation,
       niche: matchedNiche,
       maxPriceKES,
       amenities: [],
       needsGlobalOverview,
+      hasSpecificNameOrContact: false,
       keywords: expanded.slice(0, 12)
     };
   }
 
+  function shouldClarifyBeforeSearch(rewritten, chatHistory, overview, rawQuestion) {
+    // Never clarify twice in a row (Zero-Loop Guarantee)
+    const lastAiMsg = Array.isArray(chatHistory)
+      ? [...chatHistory].reverse().find(m => m.role !== 'user')
+      : null;
+    if (lastAiMsg && /\?/.test(String(lastAiMsg.text || ''))) {
+      return false;
+    }
+
+    if (rewritten.intentType === 'greeting_or_vague' || rewritten.intentType === 'overview') {
+      return true;
+    }
+
+    // If visitor mentioned a specific business name, phone, WhatsApp, price, or amenity -> search immediately
+    if (rewritten.hasSpecificNameOrContact || rewritten.maxPriceKES || (rewritten.amenities && rewritten.amenities.length > 0)) {
+      return false;
+    }
+
+    if (/\b(any|all|show me|list all|whatever|doesn't matter|whatsapp|phone|number|contact|book)\b/i.test(rawQuestion)) {
+      return false;
+    }
+
+    const locations = overview?.locations || [];
+    if (rewritten.intentType === 'broad_needs_clarification') {
+      // Only clarify on a chosen location if that area actually has many listings (>12)
+      if (rewritten.location) {
+        const locObj = locations.find(l => l.slug === rewritten.location);
+        if (locObj && locObj.count <= 12) return false;
+      }
+      // If user gave a category with no town, only clarify if 3+ towns exist
+      if (!rewritten.location && locations.length < 3) {
+        return false;
+      }
+      return true;
+    }
+
+    // Programmatic broad check: category without town when 3+ towns exist, or big location (>12 listings) with no niche/budget/amenity
+    if (rewritten.niche && !rewritten.location && locations.length >= 3) {
+      return true;
+    }
+    if (rewritten.location && !rewritten.niche) {
+      const locObj = locations.find(l => l.slug === rewritten.location);
+      if (locObj && locObj.count > 12 && Array.isArray(locObj.niches) && locObj.niches.length >= 3) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   async function rewriteUserQuery(question, chatHistory, overview) {
     const fallback = localFallbackRewrite(question, chatHistory, overview);
-    const knownLocations = (overview?.locations || []).slice(0, 35).map(l => `${l.name} [slug:${l.slug}]`).join(', ');
-    const knownNiches = (overview?.niches || []).slice(0, 35).map(n => `${n.name} [slug:${n.slug}]`).join(', ');
+    const knownLocations = (overview?.locations || []).slice(0, 35).map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
+    const knownNiches = (overview?.niches || []).slice(0, 35).map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
 
     const historyLines = Array.isArray(chatHistory) && chatHistory.length > 0
       ? chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
@@ -1118,17 +1184,24 @@ ${historyLines}
 CURRENT MESSAGE: "${question}"
 
 RULES:
-1. Resolve follow-up pronouns ("their WhatsApp", "which of those has Wi-Fi?", "how much there?") using RECENT CHAT into a clear standaloneQuery.
-2. Fix spelling/mobile typos (e.g. "gethuse in hidi" -> "guesthouse in Hindi, Lamu County").
-3. CRITICAL: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya — NEVER Hindi language and NEVER Malindi.
-4. Translate Swahili/Sheng terms (malazi=guesthouse, choma=restaurant, bei nafuu=budget, daktari=clinic, shule=school, kinyozi=barbershop).
-5. Pick matching town slug from ACTIVE TOWNS (or null) and category slug from ACTIVE CATEGORIES (or null).
-6. Extract maxPriceKES as an integer if user gave a budget cap (e.g. "under 3k" -> 3000), else null.
-7. Set needsGlobalOverview=true ONLY if user asks about overall coverage/counts/towns/categories (e.g. "which towns do you cover?").
-8. Provide 6-12 clean lowercase keywords (include synonyms, NO stopwords).
+1. Classify intentType:
+   - "greeting_or_vague": pure greeting ("hi", "hello", "habari") or no town, no category, and no business name ("I need help").
+   - "overview": asking which towns/counties/categories Kedirectory covers, total counts, or how Kedirectory works.
+   - "broad_needs_clarification": user mentions a large city (e.g. Mombasa, Nairobi) with >12 listings without naming a neighborhood/estate/budget/amenity, OR asks for a category with NO town at all when many towns exist. (Do NOT use this if RECENT CHAT already asked a clarifying question!)
+   - "search": specific town/area + category, specific business name, budget, amenity, or follow-up question.
+2. Set hasSpecificNameOrContact=true if user names a specific business or asks for phone/WhatsApp/booking of a specific place.
+3. Resolve follow-up pronouns ("their WhatsApp", "Mtwapa", "which has Wi-Fi?") using RECENT CHAT into a clear standaloneQuery.
+4. Fix spelling/mobile typos (e.g. "gethuse in hidi" -> "guesthouse in Hindi, Lamu County").
+5. CRITICAL: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya — NEVER Hindi language and NEVER Malindi.
+6. Translate Swahili/Sheng terms (malazi=guesthouse, choma=restaurant, bei nafuu=budget, daktari=clinic, shule=school, kinyozi=barbershop).
+7. Pick matching town slug from ACTIVE TOWNS (or null) and category slug from ACTIVE CATEGORIES (or null).
+8. Extract maxPriceKES integer if budget cap given (e.g. "under 3k" -> 3000), else null.
+9. Provide 6-12 clean lowercase keywords (synonyms included, NO stopwords).
 
 Return ONLY valid JSON:
 {
+  "intentType": "search",
+  "hasSpecificNameOrContact": false,
   "standaloneQuery": "...",
   "location": "slug_or_null",
   "niche": "slug_or_null",
@@ -1143,7 +1216,7 @@ Return ONLY valid JSON:
         isJson: true,
         temperature: 0.1,
         timeoutMs: 2800,
-        maxTokens: 240
+        maxTokens: 260
       });
       const match = rawJson.match(/\{[\s\S]*\}/);
       if (!match) return fallback;
@@ -1157,8 +1230,12 @@ Return ONLY valid JSON:
 
       const locCandidate = parsed.location ? slugify(parsed.location) : null;
       const nicheCandidate = parsed.niche ? slugify(parsed.niche) : null;
+      const allowedIntents = new Set(['greeting_or_vague', 'overview', 'broad_needs_clarification', 'search']);
+      const intentType = allowedIntents.has(parsed.intentType) ? parsed.intentType : fallback.intentType;
 
       return {
+        intentType,
+        hasSpecificNameOrContact: Boolean(parsed.hasSpecificNameOrContact),
         standaloneQuery: String(parsed.standaloneQuery || fallback.standaloneQuery).trim(),
         location: (locCandidate && validLocSlugs.has(locCandidate)) ? locCandidate : fallback.location,
         niche: (nicheCandidate && validNicheSlugs.has(nicheCandidate)) ? nicheCandidate : fallback.niche,
@@ -1166,13 +1243,42 @@ Return ONLY valid JSON:
           ? Math.round(Number(parsed.maxPriceKES))
           : fallback.maxPriceKES,
         amenities: Array.isArray(parsed.amenities) ? normalizeTextTokens(parsed.amenities.join(' ')) : [],
-        needsGlobalOverview: Boolean(parsed.needsGlobalOverview || fallback.needsGlobalOverview),
+        needsGlobalOverview: Boolean(parsed.needsGlobalOverview || fallback.needsGlobalOverview || intentType === 'overview'),
         keywords: cleanKeywords.length > 0 ? cleanKeywords.slice(0, 24) : fallback.keywords.slice(0, 24)
       };
     } catch (err) {
       console.warn('[QueryRewriter] Using instant local fallback:', err.message);
       return fallback;
     }
+  }
+
+  async function answerWithoutSearchReads({ question, chatHistory, overview, rewritten }) {
+    const historyText = Array.isArray(chatHistory) && chatHistory.length > 0
+      ? 'PREVIOUS CONVERSATION:\n' + chatHistory.slice(-5).map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
+      : '';
+
+    const prompt = `You are the Kedirectory Global Assistant, an expert, friendly AI concierge for Kenya.
+${historyText}
+KEDIRECTORY COVERAGE MAP (ACTUAL ACTIVE DATA — DO NOT INVENT TOWNS OR CATEGORIES NOT LISTED HERE):
+${overview.compactPromptSummary || ''}
+
+VISITOR MESSAGE: "${question}"
+DETECTED INTENT: "${rewritten.intentType}" (${rewritten.standaloneQuery})
+
+INSTRUCTIONS:
+1. If the visitor greeted you or was vague, welcome them warmly and ask what business/accommodation they need and in which town (mention 2–4 real active towns/categories from the Coverage Map).
+2. If the visitor asked which towns, counties, or categories you cover (or counts), answer accurately from the Coverage Map and include clickable HTML directory links (<a href="${BASE_URL}/...">Directory Name</a>) where helpful.
+3. If the query is too broad (e.g. a big city with many listings or a category with no town specified), ask ONE short, helpful clarifying question (e.g., preferred area/neighborhood or budget in KES) referencing ONLY real towns/categories from the Coverage Map so you can find the best match right away.
+4. NEVER invent listings, phone numbers, prices, or towns not in the Coverage Map.
+5. Keep your reply concise (2–3 sentences).
+6. LOCATION CLARITY: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya. ALWAYS write in English.`;
+
+    const answer = await callTaskAI('chat_reply', prompt, {
+      isJson: false,
+      temperature: 0.3,
+      timeoutMs: 20000
+    });
+    return { answer: String(answer || '').trim() };
   }
 
   // =========================================================================
@@ -1204,28 +1310,28 @@ Return ONLY valid JSON:
         try {
           filteredRows = await runFindNearest(
             colRef.where('locationSlug', '==', rewritten.location).where('nicheSlug', '==', rewritten.niche),
-            15
+            12
           );
         } catch (idxErr) {
           console.warn('[VectorArm] Composite location+niche vector index fallback:', idxErr.message);
         }
       } else if (rewritten.location) {
         try {
-          filteredRows = await runFindNearest(colRef.where('locationSlug', '==', rewritten.location), 18);
+          filteredRows = await runFindNearest(colRef.where('locationSlug', '==', rewritten.location), 15);
         } catch (idxErr) {
           console.warn('[VectorArm] Composite location vector index fallback:', idxErr.message);
         }
       } else if (rewritten.niche) {
         try {
-          filteredRows = await runFindNearest(colRef.where('nicheSlug', '==', rewritten.niche), 18);
+          filteredRows = await runFindNearest(colRef.where('nicheSlug', '==', rewritten.niche), 15);
         } catch (idxErr) {
           console.warn('[VectorArm] Composite niche vector index fallback:', idxErr.message);
         }
       }
 
-      if (filteredRows.length >= 6) return filteredRows;
+      if (filteredRows.length >= 4) return filteredRows;
 
-      const globalRows = await runFindNearest(colRef, 20);
+      const globalRows = await runFindNearest(colRef, 16);
       const merged = new Map();
       filteredRows.forEach(r => merged.set(r.id, r));
       globalRows.forEach(r => {
@@ -1243,13 +1349,13 @@ Return ONLY valid JSON:
     const tokens = Array.from(new Set([
       ...(rewritten.keywords || []),
       ...normalizeTextTokens(rewritten.standaloneQuery)
-    ])).slice(0, 25); // Strictly <= 25 (Firestore limit is 30)
+    ])).slice(0, 25);
 
     const tasks = [];
 
     if (tokens.length > 0) {
       tasks.push(
-        colRef.where('searchTokens', 'array-contains-any', tokens).limit(40).get()
+        colRef.where('searchTokens', 'array-contains-any', tokens).limit(25).get()
       );
     }
 
@@ -1258,16 +1364,16 @@ Return ONLY valid JSON:
         colRef
           .where('locationSlug', '==', rewritten.location)
           .where('nicheSlug', '==', rewritten.niche)
-          .limit(30)
+          .limit(20)
           .get()
       );
     } else if (rewritten.location) {
       tasks.push(
-        colRef.where('locationSlug', '==', rewritten.location).limit(35).get()
+        colRef.where('locationSlug', '==', rewritten.location).limit(20).get()
       );
     } else if (rewritten.niche) {
       tasks.push(
-        colRef.where('nicheSlug', '==', rewritten.niche).limit(35).get()
+        colRef.where('nicheSlug', '==', rewritten.niche).limit(20).get()
       );
     }
 
@@ -1283,7 +1389,6 @@ Return ONLY valid JSON:
       }
     }
 
-    // Rank keyword arm locally by token overlap + name match
     const querySet = new Set(tokens);
     const qLower = rewritten.standaloneQuery.toLowerCase();
 
@@ -1304,13 +1409,12 @@ Return ONLY valid JSON:
     return scored.map(s => s.doc);
   }
 
-  function fuseAndRankCandidates(vectorDocs, keywordDocs, rewritten, limit = 8) {
+  function fuseAndRankCandidates(vectorDocs, keywordDocs, rewritten, limit = 7) {
     const candidates = new Map();
     const RRF_K = 60;
 
     vectorDocs.forEach((doc, idx) => {
       const dist = typeof doc.vectorDistance === 'number' ? doc.vectorDistance : 0.5;
-      // Ignore super weak vectors if keyword didn't match at all
       const rrf = (1 / (RRF_K + idx + 1)) * (dist < 0.65 ? 1.25 : 0.8);
       candidates.set(doc.id, { doc, score: rrf, fromVector: true, fromKeyword: false });
     });
@@ -1333,7 +1437,6 @@ Return ONLY valid JSON:
       const d = entry.doc;
       let bonus = 0;
 
-      // Exact location / niche alignment
       if (rewritten.location) {
         if (d.locationSlug === rewritten.location) bonus += 0.025;
         else if (Array.isArray(d.locationAliases) && d.locationAliases.includes(rewritten.location)) bonus += 0.012;
@@ -1345,25 +1448,21 @@ Return ONLY valid JSON:
         else bonus -= 0.008;
       }
 
-      // Budget filter boost / penalty
       if (rewritten.maxPriceKES && d.minPriceKES > 0) {
         if (d.minPriceKES <= rewritten.maxPriceKES) bonus += 0.020;
         else bonus -= 0.025;
       }
 
-      // Amenity match
       if (amenityTokens.length > 0 && Array.isArray(d.searchTokens)) {
         const tokenSet = new Set(d.searchTokens);
         const hits = amenityTokens.filter(a => tokenSet.has(a)).length;
         bonus += hits * 0.008;
       }
 
-      // Exact business name mention
       if (d.name && queryLower.includes(d.name.toLowerCase())) {
         bonus += 0.04;
       }
 
-      // Business rules: Standing Gate priority, directoryPosition, bookings/completeness
       if (!d.isGated) {
         bonus += 0.018;
       } else {
@@ -1389,15 +1488,19 @@ Return ONLY valid JSON:
   // 6. HOMEPAGE HYBRID CONCIERGE ENTRYPOINT
   // =========================================================================
   async function answerHomepageQuery({ question, chatHistory = [] }) {
-    const overviewSnap = await db.collection('system').doc('directory_overview').get();
-    if (!overviewSnap.exists) {
+    const overview = await getDirectoryOverview();
+    if (!overview) {
       return {
         answer: 'My search index is currently being updated. Please try again in a few minutes.'
       };
     }
-    const overview = overviewSnap.data();
 
     const rewritten = await rewriteUserQuery(question, chatHistory, overview);
+
+    // Zero-Read Intent Gate: handle greetings, overview questions & overly broad queries without reading searchIndex
+    if (shouldClarifyBeforeSearch(rewritten, chatHistory, overview, question)) {
+      return await answerWithoutSearchReads({ question, chatHistory, overview, rewritten });
+    }
 
     const [vectorRes, keywordRes] = await Promise.allSettled([
       runVectorArm(rewritten),
