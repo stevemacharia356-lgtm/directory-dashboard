@@ -49,7 +49,7 @@ async function loadPaymentsList() {
         const amountText = Number(req.amountKES || 5000).toLocaleString('en-KE');
         const safeReqId = escapePaymentHtml(req.id);
         const safeDirId = escapePaymentHtml(req.directoryId);
-        const safeListingId = escapePaymentHtml(req.listingId);
+        const safeListingId = escapePaymentHtml(req.businessId || req.listingId);
         const safeSlug = escapePaymentHtml(req.listingSlug || '');
         const safeListingName = escapePaymentHtml(req.listingName || 'Unnamed Listing');
 
@@ -155,17 +155,29 @@ async function togglePaymentDraftPreview(requestId, directoryId, listingId, list
   box.innerHTML = '<p style="color:#666; margin:0;">Loading draft preview...</p>';
 
   try {
-    const dirDoc = await db.collection('directories').doc(directoryId).get();
-    if (!dirDoc.exists) {
-      box.innerHTML = '<p style="color:#dc2626; margin:0;">Directory not found.</p>';
-      return;
-    }
+    let listing = null;
+    const isBusinessDoc = directoryId === '__business__';
 
-    const listings = dirDoc.data().listings || [];
-    const listing = listings.find(l => l.id === listingId || l.slug === listingId || (listingSlug && l.slug === listingSlug));
-    if (!listing) {
-      box.innerHTML = '<p style="color:#dc2626; margin:0;">Listing not found.</p>';
-      return;
+    if (isBusinessDoc) {
+      const bizDoc = await db.collection('businesses').doc(listingId).get();
+      if (!bizDoc.exists) {
+        box.innerHTML = '<p style="color:#dc2626; margin:0;">Business listing not found.</p>';
+        return;
+      }
+      listing = { id: bizDoc.id, ...bizDoc.data() };
+    } else {
+      const dirDoc = await db.collection('directories').doc(directoryId).get();
+      if (!dirDoc.exists) {
+        box.innerHTML = '<p style="color:#dc2626; margin:0;">Directory not found.</p>';
+        return;
+      }
+
+      const listings = dirDoc.data().listings || [];
+      listing = listings.find(l => l.id === listingId || l.slug === listingId || (listingSlug && l.slug === listingSlug));
+      if (!listing) {
+        box.innerHTML = '<p style="color:#dc2626; margin:0;">Listing not found.</p>';
+        return;
+      }
     }
 
     if (!listing.draft || typeof listing.draft !== 'object') {
@@ -194,9 +206,13 @@ async function togglePaymentDraftPreview(requestId, directoryId, listingId, list
       `;
     });
 
+    const editorBtn = isBusinessDoc
+      ? `<button class="btn-secondary" style="width:auto;" onclick="navigateTo('business')">Open Business Pages →</button>`
+      : `<button class="btn-secondary" style="width:auto;" onclick="showListingForm('${escapePaymentHtml(directoryId)}', '${escapePaymentHtml(listing.id)}')">Open Full Listing Editor →</button>`;
+
     rowsHtml += `
         <div style="margin-top:0.75rem;">
-          <button class="btn-secondary" style="width:auto;" onclick="showListingForm('${escapePaymentHtml(directoryId)}', '${escapePaymentHtml(listing.id)}')">Open Full Listing Editor →</button>
+          ${editorBtn}
         </div>
       </div>
     `;

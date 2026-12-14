@@ -37,9 +37,23 @@ function isAdmin(context) {
   ));
 }
 
-async function verifyListingOwnership(context, listingId, directoryId) {
+async function verifyListingOwnership(context, listingId, directoryId, businessId = null) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
   if (isAdmin(context)) return true;
+
+  if (directoryId === '__business__' || (!directoryId && (businessId || listingId))) {
+    const targetBizId = String(businessId || listingId || '').trim();
+    if (!targetBizId) {
+      throw new functions.https.HttpsError('invalid-argument', 'businessId is required.');
+    }
+    const bizDoc = await admin.firestore().collection('businesses').doc(targetBizId).get();
+    if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
+    const biz = bizDoc.data();
+    if (biz.ownerUid !== context.auth.uid && !(biz.coOwnerUids || []).includes(context.auth.uid)) {
+      throw new functions.https.HttpsError('permission-denied', 'You do not own this business listing.');
+    }
+    return true;
+  }
 
   if (!listingId || !directoryId) {
     throw new functions.https.HttpsError('invalid-argument', 'listingId and directoryId are required.');
@@ -357,6 +371,24 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
   };
 }
 
+function syncBusinessMirrorFields(bizObj) {
+  const synced = { ...bizObj };
+  if (synced.summary !== undefined) {
+    synced.description = synced.summary;
+    synced.tagline = String(synced.summary || '').slice(0, 160);
+  }
+  if (synced.hours !== undefined) {
+    synced.openingHours = synced.hours;
+  }
+  if (synced.thumbnail !== undefined) {
+    synced.heroImage = synced.thumbnail;
+  }
+  if (synced.thumbnailAlt !== undefined) {
+    synced.heroImageAlt = synced.thumbnailAlt;
+  }
+  return synced;
+}
+
 // ============================================
 // AI HELPERS (TASK-ROUTED MULTI-PROVIDER MATRIX + LEGACY FALLBACK)
 // ============================================
@@ -595,7 +627,7 @@ exports.generateLocationDescription = functions.runWith({ timeoutSeconds: 120 })
 // 6. AI: GENERATE BUSINESS SUMMARY
 // ============================================
 exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
   const { listingData } = data;
   const ownerStoryNote = listingData.ownerStory ? `\nOWNER STORY (E-E-A-T context):\n${listingData.ownerStory}\n` : '';
   const prompt = `You are an expert Kenyan business writer following Google's E-E-A-T guidelines. Write a concise 60-100 word summary for "${listingData.name}", a "${listingData.niche || 'business'}" located in "${listingData.location || 'Kenya'}". Use ONLY these details:\n${JSON.stringify(listingData, null, 2)}${ownerStoryNote}\n\nRULES:\n- First sentence: name, niche, location.\n- Third person. No "I", "me", "we". No markdown. No exclamation points.\n- No invented facts.\n- Mention key services. End with a practical reason to visit.\n- LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
@@ -610,7 +642,7 @@ exports.generateBusinessSummary = functions.runWith({ timeoutSeconds: 120 }).htt
 // 7. AI: GENERATE BLOG
 // ============================================
 exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
   const { listingData } = data;
   const keyword = listingData.targetKeyword || '';
   const standout = listingData.standoutFeature || '';
@@ -633,7 +665,7 @@ exports.generateBlog = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 // 8. AI: GENERATE FAQs
 // ============================================
 exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
   const { listingData } = data;
   const prompt = `You are an expert Kenyan local business writer following Google's E-E-A-T guidelines. Generate exactly 3 FAQs for "${listingData.name}", a "${listingData.niche || 'business'}" in "${listingData.location || 'Kenya'}".\nCONTEXT:\n- Summary: ${listingData.summary || 'N/A'}\n- Details: ${JSON.stringify(listingData.nicheSpecific || {})}${listingData.ownerStory ? `\n- Owner Story (E-E-A-T): ${listingData.ownerStory}` : ''}\n- Blog: ${listingData.blog && listingData.blog.body ? listingData.blog.body : 'No blog'}\nRULES:\n1. Exactly 3 FAQs.\n2. Use ONLY the context. Do NOT invent facts.\n3. Output ONLY valid JSON: [{"question": "...", "answer": "..."}]\n4. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
 
@@ -649,7 +681,7 @@ exports.generateFAQs = functions.runWith({ timeoutSeconds: 120 }).https.onCall(a
 // 9. AI: GENERATE PHOTO ALT TEXT
 // ============================================
 exports.generatePhotoAltText = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
   const { imageBase64, mimeType, businessName, niche } = data;
   const prompt = `Look at the provided image. Write a short, descriptive, SEO-friendly alt text (max 15 words) for a business named "${businessName || 'this business'}", which is a "${niche || 'local business'}". Describe exactly what is visible. Do NOT invent features. Output ONLY the string.`;
 
@@ -779,21 +811,38 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
   if (mode === 'listing' && data?.listingData && typeof data.listingData === 'object') {
     const clientListing = data.listingData;
 
-    // Resolve authoritative Firestore record whenever directory/slug identifiers are supplied
     let authListing = null;
     let dirMeta = null;
     try {
       const dirSlug = String(clientListing.directory || '').trim();
       const targetSlug = String(clientListing.slug || clientListing.id || '').trim();
-      if (dirSlug && targetSlug) {
+      const bizIdHint = String(clientListing.businessId || '').trim();
+
+      if (dirSlug && targetSlug && dirSlug !== '__business__') {
         const dDoc = await admin.firestore().collection('directories').doc(dirSlug).get();
         if (dDoc.exists && dDoc.data()?.status === 'published') {
           dirMeta = dDoc.data();
           const found = (dirMeta.listings || []).find(l => l.slug === targetSlug || l.id === targetSlug);
           if (found) authListing = found;
         }
-      } else if (targetSlug && !dirSlug) {
-        const bDoc = await admin.firestore().collection('businesses').doc(targetSlug).get();
+        if (!authListing) {
+          const directBizId = bizIdHint || `${dirSlug}__${targetSlug}`;
+          const bDocDirect = await admin.firestore().collection('businesses').doc(directBizId).get();
+          if (bDocDirect.exists && bDocDirect.data()?.status === 'published') {
+            authListing = bDocDirect.data();
+          } else {
+            const bQuery = await admin.firestore().collection('businesses')
+              .where('routeDirectory', '==', dirSlug)
+              .where('slug', '==', targetSlug)
+              .limit(1)
+              .get();
+            if (!bQuery.empty && bQuery.docs[0].data()?.status === 'published') {
+              authListing = bQuery.docs[0].data();
+            }
+          }
+        }
+      } else if (targetSlug || bizIdHint) {
+        const bDoc = await admin.firestore().collection('businesses').doc(bizIdHint || targetSlug).get();
         if (bDoc.exists && bDoc.data()?.status === 'published') {
           authListing = bDoc.data();
         }
@@ -808,8 +857,8 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
       : (data.gated === true || isListingLocked(clientListing));
 
     const name = sanitizeUntrustedChatText(src.name || clientListing.name || 'this business', 120);
-    const niche = sanitizeUntrustedChatText(dirMeta?.nicheDisplay || src.niche || src.category || clientListing.niche || 'business', 80);
-    const location = sanitizeUntrustedChatText(dirMeta?.locationDisplay || src.location || clientListing.location || 'Kenya', 80);
+    const niche = sanitizeUntrustedChatText(dirMeta?.nicheDisplay || src.nicheDisplay || src.niche || src.category || clientListing.niche || 'business', 80);
+    const location = sanitizeUntrustedChatText(dirMeta?.locationDisplay || src.locationDisplay || src.location || clientListing.location || 'Kenya', 80);
 
     const phone = isGated ? '' : sanitizeUntrustedChatText(src.phoneDisplay || src.phone || '', 40);
     const cleanPhone = isGated ? '' : String(src.phone || '').replace(/[^0-9+]/g, '').slice(0, 20);
@@ -1112,7 +1161,7 @@ exports.setAdminClaim = functions.https.onCall(async (data, context) => {
 // 15. AI: SANITIZE OWNER INPUT (Typo Catcher)
 // ============================================
 exports.sanitizeOwnerInput = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
 
   const { fields } = data;
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
@@ -1155,17 +1204,94 @@ Return ONLY valid JSON in this format:
 });
 
 // ============================================
-// 16. OWNER: SMART UPDATE PIPELINE (STRICT FIELD ALLOWLIST)
+// 16. OWNER: SMART UPDATE PIPELINE (DIRECTORIES + BUSINESSES)
 // ============================================
 exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
 
-  const { listingId, directoryId, newData } = data;
-  if (!listingId || !directoryId || !newData || typeof newData !== 'object') {
+  const { listingId, directoryId, businessId, targetType, newData } = data;
+  const isBusinessDoc = directoryId === '__business__' || targetType === 'business' || Boolean(businessId && !directoryId);
+  if ((!listingId && !businessId) || !newData || typeof newData !== 'object') {
     throw new functions.https.HttpsError('invalid-argument', 'Missing required fields.');
   }
 
   const sanitizedNewData = sanitizeOwnerUpdatePayload(newData);
+  const now = new Date();
+
+  if (isBusinessDoc) {
+    const targetBizId = String(businessId || listingId).trim();
+    const bizRef = admin.firestore().collection('businesses').doc(targetBizId);
+    const bizDoc = await bizRef.get();
+    if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
+
+    const oldBiz = bizDoc.data();
+    const dirMeta = {
+      nicheDisplay: oldBiz.nicheDisplay || oldBiz.category || 'Business',
+      locationDisplay: oldBiz.locationDisplay || oldBiz.location || 'Kenya'
+    };
+
+    if (isListingLocked(oldBiz, now)) {
+      const existingDraft = oldBiz.draft || {};
+      const draftFields = extractDraftPayload(sanitizedNewData);
+      const editCount = (existingDraft.editCount || 0) + 1;
+
+      const updates = {
+        draft: {
+          ...existingDraft,
+          ...draftFields,
+          editedAt: now.toISOString(),
+          editCount: editCount
+        },
+        lastEditedAt: now.toISOString()
+      };
+      if (sanitizedNewData.thumbnail !== undefined) {
+        updates.thumbnail = sanitizedNewData.thumbnail;
+        updates.heroImage = sanitizedNewData.thumbnail;
+        updates.thumbnailStatus = 'ready';
+      }
+      if (sanitizedNewData.thumbnailAlt !== undefined) {
+        updates.thumbnailAlt = sanitizedNewData.thumbnailAlt;
+        updates.heroImageAlt = sanitizedNewData.thumbnailAlt;
+      }
+
+      await bizRef.update(updates);
+
+      return {
+        success: true,
+        savedAsDraft: true,
+        editCount: editCount,
+        aiRan: false,
+        quotaExceeded: false,
+        changedFields: [],
+        functionsRun: [],
+        aiUpdateCount: oldBiz.aiUpdateCount || 0,
+        message: 'Your listing is currently locked. Details were saved as a draft (main business photo updated live) and will publish fully once payment is approved.'
+      };
+    }
+
+    const result = await applyOwnerUpdateAndAI(oldBiz, sanitizedNewData, dirMeta, now);
+    const finalBiz = syncBusinessMirrorFields(result.updatedListing);
+    await bizRef.set(finalBiz);
+
+    return {
+      success: true,
+      savedAsDraft: false,
+      aiRan: result.aiRan,
+      quotaExceeded: result.quotaExceeded,
+      changedFields: result.changedFields,
+      functionsRun: result.functionsRun,
+      aiUpdateCount: result.aiUpdateCount,
+      message: result.quotaExceeded
+        ? `Data saved. Monthly AI limit (5/5) reached. AI content will not update until next month.`
+        : result.aiRan
+          ? `Data saved. AI content updated: ${result.functionsRun.join(', ')}`
+          : `Data saved. No AI-triggering fields changed.`
+    };
+  }
+
+  if (!directoryId) {
+    throw new functions.https.HttpsError('invalid-argument', 'directoryId is required.');
+  }
 
   const dirRef = admin.firestore().collection('directories').doc(directoryId);
   const dirDoc = await dirRef.get();
@@ -1177,7 +1303,6 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
   if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
 
   const oldListing = listings[listingIndex];
-  const now = new Date();
 
   if (isListingLocked(oldListing, now)) {
     const existingDraft = oldListing.draft || {};
@@ -1234,11 +1359,91 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
 });
 
 // ============================================
-// 17. OWNER: SUBMIT PAYMENT REQUEST
+// 17. OWNER: SUBMIT PAYMENT REQUEST (DIRECTORIES + BUSINESSES)
 // ============================================
 exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
-  const { directoryId, listingId, mpesaReference } = data || {};
-  await verifyListingOwnership(context, listingId, directoryId);
+  const { directoryId, listingId, businessId, targetType, mpesaReference } = data || {};
+  await verifyListingOwnership(context, listingId, directoryId, businessId);
+
+  const isBusinessDoc = directoryId === '__business__' || targetType === 'business' || Boolean(businessId && !directoryId);
+  const cleanRef = (mpesaReference || '').toString().trim().slice(0, 60);
+  const nowIso = new Date().toISOString();
+
+  if (isBusinessDoc) {
+    const targetBizId = String(businessId || listingId).trim();
+    const bizDoc = await admin.firestore().collection('businesses').doc(targetBizId).get();
+    if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
+
+    const biz = bizDoc.data();
+    const amountKES = Number(biz.annualPriceKES) > 0 ? Number(biz.annualPriceKES) : 5000;
+
+    const existingSnap = await admin.firestore()
+      .collection('paymentRequests')
+      .where('ownerUid', '==', context.auth.uid)
+      .get();
+
+    let existingPendingDoc = null;
+    existingSnap.forEach(doc => {
+      const req = doc.data();
+      if (
+        req.status === 'pending' &&
+        (req.businessId === targetBizId || req.listingId === targetBizId)
+      ) {
+        existingPendingDoc = doc;
+      }
+    });
+
+    if (existingPendingDoc) {
+      const updates = {
+        hasDraft: !!biz.draft,
+        draftEditCount: biz.draft ? (biz.draft.editCount || 1) : 0,
+        amountKES: amountKES
+      };
+      if (cleanRef) updates.mpesaReference = cleanRef;
+      await existingPendingDoc.ref.update(updates);
+
+      return {
+        success: true,
+        alreadyPending: true,
+        requestId: existingPendingDoc.id,
+        amountKES: amountKES,
+        message: 'You already have a pending payment notification for this listing. We have updated it and will review it shortly.'
+      };
+    }
+
+    const reqDoc = {
+      targetType: 'business',
+      businessId: targetBizId,
+      listingId: targetBizId,
+      listingSlug: biz.slug || targetBizId,
+      listingName: biz.name || 'Unnamed Business',
+      directoryId: '__business__',
+      directoryName: `${biz.nicheDisplay || biz.category || 'Business'} in ${biz.locationDisplay || biz.location || 'Kenya'}`.trim(),
+      ownerUid: context.auth.uid,
+      ownerEmail: (context.auth.token && context.auth.token.email) ? context.auth.token.email : '',
+      amountKES: amountKES,
+      mpesaReference: cleanRef,
+      hasDraft: !!biz.draft,
+      draftEditCount: biz.draft ? (biz.draft.editCount || 1) : 0,
+      status: 'pending',
+      createdAt: nowIso,
+      approvedAt: null,
+      approvedBy: null,
+      rejectedAt: null,
+      rejectedBy: null,
+      rejectionReason: null
+    };
+
+    const createdRef = await admin.firestore().collection('paymentRequests').add(reqDoc);
+
+    return {
+      success: true,
+      alreadyPending: false,
+      requestId: createdRef.id,
+      amountKES: amountKES,
+      message: 'Payment notification submitted! Our team will verify and unlock your listing shortly.'
+    };
+  }
 
   const dirDoc = await admin.firestore().collection('directories').doc(directoryId).get();
   if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
@@ -1248,9 +1453,7 @@ exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
   if (!listing) throw new functions.https.HttpsError('not-found', 'Listing not found.');
 
   const resolvedListingId = listing.id || listingId;
-  const cleanRef = (mpesaReference || '').toString().trim().slice(0, 60);
   const amountKES = Number(listing.annualPriceKES) > 0 ? Number(listing.annualPriceKES) : 5000;
-  const nowIso = new Date().toISOString();
 
   const existingSnap = await admin.firestore()
     .collection('paymentRequests')
@@ -1344,7 +1547,7 @@ exports.adminGetPaymentRequests = functions.https.onCall(async (data, context) =
 });
 
 // ============================================
-// 19. ADMIN: APPROVE PAYMENT
+// 19. ADMIN: APPROVE PAYMENT (DIRECTORIES + BUSINESSES)
 // ============================================
 exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1361,6 +1564,77 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
     throw new functions.https.HttpsError('failed-precondition', `Payment request is already ${reqData.status}.`);
   }
 
+  const now = new Date();
+  const oneYearLater = new Date(now);
+  oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
+  const approver = (context.auth.token && context.auth.token.email) ? context.auth.token.email : context.auth.uid;
+
+  if (reqData.targetType === 'business' || reqData.directoryId === '__business__') {
+    const targetBizId = String(reqData.businessId || reqData.listingId || '').trim();
+    const bizRef = admin.firestore().collection('businesses').doc(targetBizId);
+    const bizDoc = await bizRef.get();
+    if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
+
+    const oldBiz = bizDoc.data();
+    const dirMeta = {
+      nicheDisplay: oldBiz.nicheDisplay || oldBiz.category || 'Business',
+      locationDisplay: oldBiz.locationDisplay || oldBiz.location || 'Kenya'
+    };
+
+    let updatedBiz = { ...oldBiz };
+    let draftApplied = false;
+    let aiRan = false;
+    let functionsRun = [];
+    let quotaExceeded = false;
+
+    if (oldBiz.draft && typeof oldBiz.draft === 'object') {
+      const { editedAt, editCount, ...draftFields } = oldBiz.draft;
+      const pipelineResult = await applyOwnerUpdateAndAI(oldBiz, draftFields, dirMeta, now);
+      updatedBiz = syncBusinessMirrorFields(pipelineResult.updatedListing);
+      delete updatedBiz.draft;
+      draftApplied = true;
+      aiRan = pipelineResult.aiRan;
+      functionsRun = pipelineResult.functionsRun;
+      quotaExceeded = pipelineResult.quotaExceeded;
+    }
+
+    const amountPaid = reqData.amountKES || (Number(updatedBiz.annualPriceKES) > 0 ? Number(updatedBiz.annualPriceKES) : 5000);
+    const existingHistory = Array.isArray(updatedBiz.paymentHistory) ? updatedBiz.paymentHistory : [];
+
+    updatedBiz.actionsLocked = false;
+    updatedBiz.actionsUnlockedUntil = oneYearLater.toISOString();
+    updatedBiz.lastPaymentApprovedAt = now.toISOString();
+    updatedBiz.lastEditedAt = now.toISOString();
+    updatedBiz.paymentHistory = [
+      ...existingHistory,
+      {
+        requestId: requestId,
+        amount: amountPaid,
+        method: 'M-Pesa',
+        mpesaReference: reqData.mpesaReference || '',
+        approvedAt: now.toISOString(),
+        approvedBy: approver,
+        period: `${now.toISOString().slice(0, 10)} to ${oneYearLater.toISOString().slice(0, 10)}`
+      }
+    ];
+
+    await bizRef.set(updatedBiz);
+    await reqRef.update({
+      status: 'approved',
+      approvedAt: now.toISOString(),
+      approvedBy: approver
+    });
+
+    return {
+      success: true,
+      draftApplied,
+      aiRan,
+      quotaExceeded,
+      functionsRun,
+      actionsUnlockedUntil: updatedBiz.actionsUnlockedUntil
+    };
+  }
+
   const dirRef = admin.firestore().collection('directories').doc(reqData.directoryId);
   const dirDoc = await dirRef.get();
   if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
@@ -1373,9 +1647,6 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
   if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
 
   const oldListing = listings[listingIndex];
-  const now = new Date();
-  const oneYearLater = new Date(now);
-  oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
 
   let updatedListing = { ...oldListing };
   let draftApplied = false;
@@ -1394,7 +1665,6 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
     quotaExceeded = pipelineResult.quotaExceeded;
   }
 
-  const approver = (context.auth.token && context.auth.token.email) ? context.auth.token.email : context.auth.uid;
   const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : 5000);
   const existingHistory = Array.isArray(updatedListing.paymentHistory) ? updatedListing.paymentHistory : [];
 
@@ -1471,9 +1741,40 @@ exports.rejectPayment = functions.https.onCall(async (data, context) => {
 exports.adminSetListingStanding = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
-  const { directoryId, listingId, locked } = data || {};
-  if (!directoryId || !listingId || typeof locked !== 'boolean') {
-    throw new functions.https.HttpsError('invalid-argument', 'directoryId, listingId, and boolean locked are required.');
+  const { directoryId, listingId, businessId, locked } = data || {};
+  const isBusinessDoc = directoryId === '__business__' || Boolean(businessId && !directoryId);
+
+  if ((!listingId && !businessId) || typeof locked !== 'boolean') {
+    throw new functions.https.HttpsError('invalid-argument', 'listingId/businessId and boolean locked are required.');
+  }
+
+  const now = new Date();
+
+  if (isBusinessDoc) {
+    const targetBizId = String(businessId || listingId).trim();
+    const bizRef = admin.firestore().collection('businesses').doc(targetBizId);
+    const bizDoc = await bizRef.get();
+    if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
+
+    const updatedBiz = {
+      ...bizDoc.data(),
+      actionsLocked: locked,
+      lastEditedAt: now.toISOString()
+    };
+
+    if (locked === false && updatedBiz.actionsUnlockedUntil) {
+      const unlockMs = new Date(updatedBiz.actionsUnlockedUntil).getTime();
+      if (!Number.isFinite(unlockMs) || now.getTime() > unlockMs) {
+        delete updatedBiz.actionsUnlockedUntil;
+      }
+    }
+
+    await bizRef.set(updatedBiz);
+    return { success: true, actionsLocked: locked };
+  }
+
+  if (!directoryId) {
+    throw new functions.https.HttpsError('invalid-argument', 'directoryId is required.');
   }
 
   const dirRef = admin.firestore().collection('directories').doc(directoryId);
@@ -1484,7 +1785,6 @@ exports.adminSetListingStanding = functions.https.onCall(async (data, context) =
   const listingIndex = listings.findIndex(l => l.id === listingId || l.slug === listingId);
   if (listingIndex === -1) throw new functions.https.HttpsError('not-found', 'Listing not found.');
 
-  const now = new Date();
   const updatedListing = {
     ...listings[listingIndex],
     actionsLocked: locked,
@@ -1510,9 +1810,53 @@ exports.adminSetListingStanding = functions.https.onCall(async (data, context) =
 exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
-  const { directoryId, listingId, action } = data || {};
-  if (!directoryId || !listingId || (action !== 'approve' && action !== 'reject')) {
-    throw new functions.https.HttpsError('invalid-argument', 'directoryId, listingId, and action (approve|reject) are required.');
+  const { directoryId, listingId, businessId, action } = data || {};
+  const isBusinessDoc = directoryId === '__business__' || Boolean(businessId && !directoryId);
+  if ((!listingId && !businessId) || (action !== 'approve' && action !== 'reject')) {
+    throw new functions.https.HttpsError('invalid-argument', 'listingId/businessId and action (approve|reject) are required.');
+  }
+
+  const now = new Date();
+
+  if (isBusinessDoc) {
+    const targetBizId = String(businessId || listingId).trim();
+    const bizRef = admin.firestore().collection('businesses').doc(targetBizId);
+    const bizDoc = await bizRef.get();
+    if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
+
+    const oldBiz = bizDoc.data();
+    if (!oldBiz.draft || typeof oldBiz.draft !== 'object') {
+      throw new functions.https.HttpsError('failed-precondition', 'This business listing has no pending draft.');
+    }
+
+    if (action === 'reject') {
+      const updatedBiz = { ...oldBiz, lastEditedAt: now.toISOString() };
+      delete updatedBiz.draft;
+      await bizRef.set(updatedBiz);
+      return { success: true, action: 'rejected' };
+    }
+
+    const dirMeta = {
+      nicheDisplay: oldBiz.nicheDisplay || oldBiz.category || 'Business',
+      locationDisplay: oldBiz.locationDisplay || oldBiz.location || 'Kenya'
+    };
+    const { editedAt, editCount, ...draftFields } = oldBiz.draft;
+    const pipelineResult = await applyOwnerUpdateAndAI(oldBiz, draftFields, dirMeta, now);
+    const updatedBiz = syncBusinessMirrorFields(pipelineResult.updatedListing);
+    delete updatedBiz.draft;
+
+    await bizRef.set(updatedBiz);
+    return {
+      success: true,
+      action: 'approved',
+      aiRan: pipelineResult.aiRan,
+      quotaExceeded: pipelineResult.quotaExceeded,
+      functionsRun: pipelineResult.functionsRun
+    };
+  }
+
+  if (!directoryId) {
+    throw new functions.https.HttpsError('invalid-argument', 'directoryId is required.');
   }
 
   const dirRef = admin.firestore().collection('directories').doc(directoryId);
@@ -1528,8 +1872,6 @@ exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCa
   if (!oldListing.draft || typeof oldListing.draft !== 'object') {
     throw new functions.https.HttpsError('failed-precondition', 'This listing has no pending draft.');
   }
-
-  const now = new Date();
 
   if (action === 'reject') {
     const updatedListing = { ...oldListing, lastEditedAt: now.toISOString() };
@@ -1560,8 +1902,8 @@ exports.adminHandleDraft = functions.runWith({ timeoutSeconds: 300 }).https.onCa
 // 23. OWNER: UPLOAD GALLERY PHOTO TO IMAGES PROJECT
 // ============================================
 exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, memory: '512MB' }).https.onCall(async (data, context) => {
-  const { directoryId, listingId, category, imageBase64, businessName, niche } = data || {};
-  await verifyListingOwnership(context, listingId, directoryId);
+  const { directoryId, listingId, businessId, category, imageBase64, businessName, niche } = data || {};
+  await verifyListingOwnership(context, listingId, directoryId, businessId);
 
   if (!imageBase64 || typeof imageBase64 !== 'string') {
     throw new functions.https.HttpsError('invalid-argument', 'imageBase64 is required.');
@@ -1576,8 +1918,10 @@ exports.uploadGalleryPhotoToImages = functions.runWith({ timeoutSeconds: 120, me
     throw new functions.https.HttpsError('invalid-argument', 'Invalid or oversized image payload.');
   }
 
-  const safeDir = String(directoryId).toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'dir';
-  const safeListing = String(listingId).toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'listing';
+  const safeDir = directoryId === '__business__'
+    ? 'business'
+    : (String(directoryId || 'business').toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'dir');
+  const safeListing = String(businessId || listingId || 'listing').toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'listing';
   const categoryLabel = String(category || 'General').trim().slice(0, 60) || 'General';
   const safeCat = categoryLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'photo';
   const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1705,7 +2049,7 @@ RULES:
 // 25. AI: SANITIZE OWNER STORY
 // ============================================
 exports.sanitizeOwnerStory = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
-  await verifyListingOwnership(context, data.listingId, data.directoryId);
+  await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
   const { rawStory, businessName, niche, location } = data || {};
   if (!rawStory || typeof rawStory !== 'string') {
     throw new functions.https.HttpsError('invalid-argument', 'rawStory is required.');
@@ -1751,4 +2095,15 @@ Object.assign(exports, require('./booking-wallet')({
   isAdmin,
   isListingLocked,
   verifyListingOwnership
+}));
+
+// ============================================
+// SELF-CREATION & BRAIN MATCHER MODULE (Functions 42-46)
+// ============================================
+Object.assign(exports, require('./self-creation')({
+  functions,
+  admin,
+  callAI,
+  isAdmin,
+  applyOwnerUpdateAndAI
 }));

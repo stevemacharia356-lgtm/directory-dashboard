@@ -672,12 +672,17 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
   }
 
   function buildBusinessIndexPayload(bizId, bizData) {
-    const bizSlug = bizId;
-    const docId = makeSafeDocId(`biz_${bizSlug}`);
+    const isNicheLoc = bizData.routeType === 'niche_location' && Boolean(bizData.routeDirectory);
+    const bizSlug = String(bizData.slug || bizId).trim();
+    const docId = makeSafeDocId(`biz_${bizId}`);
 
-    const nicheDisplay = String(bizData.category || 'Local Business').trim();
+    const nicheDisplay = String(bizData.nicheDisplay || bizData.category || 'Local Business').trim();
     const nicheSlug = String(bizData.nicheSlug || slugify(nicheDisplay)).trim();
-    const locMeta = extractLocationMetadata(bizData.location || '', bizData.county, bizData.subCounty);
+    const locMeta = extractLocationMetadata(
+      bizData.locationDisplay || bizData.location || '',
+      bizData.county,
+      bizData.subCounty
+    );
 
     const gated = isListingLocked ? isListingLocked(bizData) : false;
     const cleanPhone = gated ? '' : String(bizData.phone || '').replace(/[^0-9+]/g, '');
@@ -688,11 +693,18 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     const bookingsEnabled = !gated && bizData.bookingsEnabled === true && Boolean(bizData.ownerUid);
 
     const services = Array.isArray(bizData.services) ? bizData.services.filter(Boolean) : [];
-    const rawDesc = gated ? stripPhones(bizData.description || bizData.tagline || '') : String(bizData.description || bizData.tagline || '');
-    const rawStory = gated ? stripPhones(bizData.ownerStory || bizData.blogOwnerStory || '') : String(bizData.ownerStory || bizData.blogOwnerStory || '');
+    const nicheFeatures = flattenNicheSpecific(bizData.nicheSpecific);
+    const allFeatures = Array.from(new Set([...nicheFeatures, ...services]));
+
+    const rawDesc = gated
+      ? stripPhones(bizData.summary || bizData.description || bizData.tagline || '')
+      : String(bizData.summary || bizData.description || bizData.tagline || '');
+    const rawStory = gated
+      ? stripPhones(bizData.ownerStory || bizData.blogOwnerStory || '')
+      : String(bizData.ownerStory || bizData.blogOwnerStory || '');
     const rawDirections = gated ? stripPhones(bizData.directions || '') : String(bizData.directions || '');
 
-    const url = `/business/${bizSlug}/`;
+    const url = isNicheLoc ? `/${bizData.routeDirectory}/${bizSlug}/` : `/business/${bizSlug}/`;
     const hindiHint = hasHindiLocation(locMeta.locationDisplay)
       ? ' (Hindi town in Lamu County, Kenya)'
       : (locMeta.county ? ` (${locMeta.county}, Kenya)` : ', Kenya');
@@ -703,7 +715,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const priceLine = minPriceKES > 0
       ? (maxPriceKES > minPriceKES ? `KES ${minPriceKES} - ${maxPriceKES}` : `From KES ${minPriceKES}`)
-      : 'Contact for pricing';
+      : (bizData.priceCategory || 'Contact for pricing');
 
     const contactLine = gated
       ? 'Contacts: Subscription lapsed (refer visitor to Kedirectory Helpline)'
@@ -715,7 +727,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       `Page URL: ${BASE_URL}${url}`,
       `Price: ${priceLine} | Bookings Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
       bookingText ? `Bookable Items/Prices: ${bookingText}` : '',
-      services.length ? `Services: ${services.slice(0, 14).join(', ')}` : '',
+      allFeatures.length ? `Features: ${allFeatures.slice(0, 14).join(', ')}` : '',
       rawDesc ? `Summary: ${rawDesc.slice(0, 260)}` : '',
       rawStory ? `Owner Story: ${rawStory.slice(0, 220)}` : '',
       rawDirections ? `Directions: ${rawDirections.slice(0, 140)}` : '',
@@ -728,7 +740,9 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       nicheSlug.replace(/-/g, ' '),
       `${locMeta.locationDisplay}${hindiHint}`,
       locMeta.locationAliases.join(' '),
-      services.join(' '),
+      bizData.priceCategory || '',
+      minPriceKES > 0 ? `price KES ${minPriceKES} ${maxPriceKES}` : '',
+      allFeatures.join(' '),
       topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
       rawDesc,
       rawStory.slice(0, 300),
@@ -740,8 +754,10 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       nicheDisplay,
       nicheSlug.replace(/-/g, ' '),
       locMeta.locationDisplay,
+      locMeta.county,
       locMeta.locationAliases.join(' '),
-      services.join(' '),
+      bizData.priceCategory,
+      allFeatures.join(' '),
       topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
       rawDesc,
       bookingsEnabled ? 'book booking reserve' : ''
@@ -756,7 +772,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       record: {
         entityType: 'business',
         sourceId: bizId,
-        directorySlug: '',
+        directorySlug: isNicheLoc ? String(bizData.routeDirectory) : '',
         listingId: bizId,
         slug: bizSlug,
         name: String(bizData.name || '').trim(),
@@ -770,11 +786,11 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
         locationAliases: locMeta.locationAliases,
         minPriceKES,
         maxPriceKES,
-        priceCategory: '',
+        priceCategory: String(bizData.priceCategory || '').trim(),
         bookingsEnabled,
         verified: bizData.verified === true,
         isGated: gated,
-        directoryPosition: 100,
+        directoryPosition: Number.isFinite(Number(bizData.directoryPosition)) ? Number(bizData.directoryPosition) : 100,
         phone: cleanPhone,
         phoneDisplay,
         whatsapp: cleanWhatsapp,
@@ -900,9 +916,9 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     bizSnap.forEach(doc => {
       const b = doc.data();
       totalBusinesses += 1;
-      const locName = String(b.location || '').trim();
+      const locName = String(b.locationDisplay || b.location || '').trim();
       const locSlug = slugify(locName);
-      const nicheName = String(b.category || 'Local Business').trim();
+      const nicheName = String(b.nicheDisplay || b.category || 'Local Business').trim();
       const nicheSlug = String(b.nicheSlug || slugify(nicheName)).trim();
 
       if (locSlug) {

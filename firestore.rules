@@ -72,6 +72,25 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // SELF-CREATED LISTING SUBMISSIONS
+    // Created exclusively via submitNewBusinessListing Cloud Function (enforces schema,
+    // duplicate guard, Brain Matcher, and per-owner rate limits via submissionRateLimits).
+    match /listingSubmissions/{submissionId} {
+      allow create: if false;
+
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      allow update, delete: if isAdmin();
+    }
+
+    // SUBMISSION RATE LIMITS (Server-only anti-spam tracking)
+    match /submissionRateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
     // PAYMENT REQUESTS RULES (Created via submitPaymentRequest Cloud Function)
     match /paymentRequests/{requestId} {
       allow create: if false;
@@ -134,6 +153,11 @@ service cloud.firestore {
 
     // BOOKING RATE LIMITS (Server-only anti-spam tracking)
     match /bookingRateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
+    // CHAT AI RATE LIMITS (Server-only anti-spam tracking)
+    match /chatRateLimits/{ipHash} {
       allow read, write: if false;
     }
   }
