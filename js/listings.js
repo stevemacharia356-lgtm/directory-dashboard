@@ -1,5 +1,5 @@
 function escapeListingHtml(str) {
-  return String(str || '')
+  return String(str == null ? '' : str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -99,6 +99,73 @@ function buildOwnerStoryReadOnlyHtml(listing) {
   `;
 }
 
+function applyAutoFillToListingForm(ext) {
+  if (!ext || typeof ext !== 'object') return;
+  const setIf = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && val !== undefined && val !== null && String(val).trim() !== '') {
+      el.value = String(val).trim();
+    }
+  };
+
+  setIf('listingName', ext.name);
+  setIf('listingSummary', ext.summary);
+  if (ext.phone) setIf('listingPhone', typeof formatPhoneInternational === 'function' ? formatPhoneInternational(ext.phone) : ext.phone);
+  if (ext.whatsapp || ext.phone) {
+    const w = ext.whatsapp || ext.phone;
+    setIf('listingWhatsapp', typeof formatPhoneInternational === 'function' ? formatPhoneInternational(w) : w);
+  }
+  setIf('listingEmail', ext.email);
+  setIf('listingWebsite', ext.website);
+  setIf('listingHours', ext.hours || ext.openingHours);
+  setIf('listingDirections', ext.directions);
+
+  const lat = ext.coordinates?.lat ?? ext.lat;
+  const lng = ext.coordinates?.lng ?? ext.lng;
+  if (Number.isFinite(Number(lat)) && Number(lat) !== 0) setIf('listingLat', lat);
+  if (Number.isFinite(Number(lng)) && Number(lng) !== 0) setIf('listingLng', lng);
+
+  if (ext.socialLinks && typeof ext.socialLinks === 'object') {
+    setIf('listingSocialFacebook', ext.socialLinks.facebook);
+    setIf('listingSocialInstagram', ext.socialLinks.instagram);
+    setIf('listingSocialTwitter', ext.socialLinks.twitter);
+  }
+}
+
+function triggerListingSmartAutoFill() {
+  if (typeof openSmartAutoFillModal !== 'function') {
+    alert('Smart Auto-Fill helper not loaded. Refresh the page.');
+    return;
+  }
+  openSmartAutoFillModal(applyAutoFillToListingForm);
+}
+
+function whatsappListingFromForm(directorySlug, listingId) {
+  const waVal = document.getElementById('listingWhatsapp')?.value.trim();
+  const phoneVal = document.getElementById('listingPhone')?.value.trim();
+  const targetPhone = waVal || phoneVal;
+  if (!targetPhone) {
+    alert('Enter a Phone or WhatsApp number first.');
+    return;
+  }
+  const bizName = document.getElementById('listingName')?.value.trim() || 'your business';
+  const isVerified = document.getElementById('listingVerified')?.value === 'true';
+  const claimLink = listingId
+    ? `https://owners.kedirectory.co.ke/claim.html?dir=${encodeURIComponent(directorySlug)}&id=${encodeURIComponent(listingId)}`
+    : `https://owners.kedirectory.co.ke`;
+
+  const msg = isVerified
+    ? `Habari! Reaching out from Kedirectory regarding ${bizName}.`
+    : `Habari! Your business "${bizName}" is live on Kedirectory. Claim your page free for 14 days here: ${claimLink}`;
+
+  if (typeof openCustomWhatsApp === 'function') {
+    openCustomWhatsApp(targetPhone, msg);
+  } else {
+    const clean = targetPhone.replace(/\D/g, '');
+    window.open('https://wa.me/' + clean + '?text=' + encodeURIComponent(msg), '_blank', 'noopener');
+  }
+}
+
 // Show listing form for creating or editing a listing
 async function showListingForm(directorySlug, listingId) {
   const doc = await db.collection('directories').doc(directorySlug).get();
@@ -119,6 +186,11 @@ async function showListingForm(directorySlug, listingId) {
     : 5000;
   const positionVal = (existingListing && existingListing.directoryPosition) ? existingListing.directoryPosition : '';
   const bookingsEnabledVal = existingListing?.bookingsEnabled === true;
+
+  const isWorkerCreated = Boolean(existingListing && (existingListing.createdByWorkerUid || existingListing.workerSource === 'worker_app'));
+  const workerBadgeHtml = isWorkerCreated
+    ? `<span style="background:#e0e7ff; color:#3730a3; padding:4px 10px; border-radius:999px; font-size:0.8rem; font-weight:700;">👷 Created by Marketing Worker</span>`
+    : '';
 
   const standingSectionHtml = existingListing ? `
     <div style="margin-top:1rem; padding:1rem; border-radius:8px; background:${standing.bg}; border:1px solid #e2e8f0;">
@@ -162,9 +234,16 @@ async function showListingForm(directorySlug, listingId) {
 
   const content = document.getElementById('content');
   content.innerHTML = `
-    <div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:0.5rem;">
-      <button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button>
-      <h2>${existingListing ? 'Edit' : 'Add'} Listing - ${dirData.nicheDisplay} in ${dirData.locationDisplay}</h2>
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.75rem;">
+      <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+        <button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button>
+        <h2 style="margin:0;">${existingListing ? 'Edit' : 'Add'} Listing - ${escapeListingHtml(dirData.nicheDisplay)} in ${escapeListingHtml(dirData.locationDisplay)}</h2>
+        ${workerBadgeHtml}
+      </div>
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+        <button type="button" class="btn-secondary" style="width:auto; background:#eff6ff; color:#1d4ed8; border-color:#93c5fd;" onclick="triggerListingSmartAutoFill()">⚡ Smart Auto-Fill (URL / Text)</button>
+        ${existingListing ? `<button type="button" class="btn-success" style="width:auto;" onclick="whatsappListingFromForm('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(existingListing.id)}')">💬 WhatsApp Owner</button>` : ''}
+      </div>
     </div>
     
     <div class="card">
@@ -203,23 +282,64 @@ async function showListingForm(directorySlug, listingId) {
       </div>
       <div class="form-group">
         <label>WhatsApp Number</label>
-        <input type="text" id="listingWhatsapp" value="${escapeListingHtml(existingListing?.whatsapp || '')}" onblur="this.value = formatPhoneInternational(this.value)">
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+          <input type="text" id="listingWhatsapp" style="flex:1; min-width:180px;" value="${escapeListingHtml(existingListing?.whatsapp || '')}" onblur="this.value = formatPhoneInternational(this.value)">
+          <button type="button" class="btn-success" style="width:auto;" onclick="whatsappListingFromForm('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(existingListing?.id || '')}')">💬 1-Tap WhatsApp</button>
+        </div>
       </div>
       <div class="form-group">
         <label>WhatsApp Message Template</label>
         <textarea id="listingWhatsappMsg">${escapeListingHtml(existingListing?.whatsappMessage || 'Hello, I saw this on ' + dirData.nicheDisplay + ' in ' + dirData.locationDisplay + '. Is there availability?')}</textarea>
       </div>
+      <div style="display:flex; gap:1rem; flex-wrap:wrap;">
+        <div class="form-group" style="flex:1; min-width:180px;">
+          <label>Business Email (optional)</label>
+          <input type="email" id="listingEmail" value="${escapeListingHtml(existingListing?.email || '')}" placeholder="info@business.co.ke">
+        </div>
+        <div class="form-group" style="flex:1; min-width:180px;">
+          <label>Website URL (optional)</label>
+          <input type="url" id="listingWebsite" value="${escapeListingHtml(existingListing?.website || '')}" placeholder="https://...">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Operating Hours (optional)</label>
+        <input type="text" id="listingHours" value="${escapeListingHtml(existingListing?.hours || existingListing?.openingHours || '')}" placeholder="e.g., Mon-Sat 8:00 AM - 6:00 PM">
+      </div>
+      <div style="display:flex; gap:0.75rem; flex-wrap:wrap;">
+        <div class="form-group" style="flex:1; min-width:160px;">
+          <label>Facebook URL</label>
+          <input type="url" id="listingSocialFacebook" value="${escapeListingHtml(existingListing?.socialLinks?.facebook || '')}" placeholder="https://facebook.com/...">
+        </div>
+        <div class="form-group" style="flex:1; min-width:160px;">
+          <label>Instagram URL</label>
+          <input type="url" id="listingSocialInstagram" value="${escapeListingHtml(existingListing?.socialLinks?.instagram || '')}" placeholder="https://instagram.com/...">
+        </div>
+        <div class="form-group" style="flex:1; min-width:160px;">
+          <label>X / Twitter URL</label>
+          <input type="url" id="listingSocialTwitter" value="${escapeListingHtml(existingListing?.socialLinks?.twitter || '')}" placeholder="https://x.com/...">
+        </div>
+      </div>
       <div class="form-group">
         <label>Written Directions</label>
         <textarea id="listingDirections" placeholder="e.g., From the bus stop, walk 200m towards the market...">${escapeListingHtml(existingListing?.directions || '')}</textarea>
       </div>
-      <div class="form-group">
-        <label>Latitude (Kenya: -5 to 5)</label>
-        <input type="number" id="listingLat" step="any" value="${existingListing?.coordinates?.lat || ''}">
+      <div class="form-group" style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:0.85rem;">
+        <label style="display:block; margin-bottom:0.35rem;">📍 Google Maps Link Extractor ($0 API cost)</label>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <input type="url" id="listingMapsUrl" style="flex:1; min-width:210px;" placeholder="Paste Google Maps Share Link (maps.app.goo.gl/... or full URL)">
+          <button type="button" class="btn-secondary" style="width:auto;" onclick="resolveGoogleMapLinkInput('listingMapsUrl', 'listingLat', 'listingLng', 'listingName', this)">📍 Extract Pin</button>
+        </div>
+        <small style="color:#64748b; display:block; margin-top:4px;">In Google Maps: Share → Copy link → Paste here to auto-fill Latitude &amp; Longitude.</small>
       </div>
-      <div class="form-group">
-        <label>Longitude (Kenya: 33 to 42)</label>
-        <input type="number" id="listingLng" step="any" value="${existingListing?.coordinates?.lng || ''}">
+      <div style="display:flex; gap:1rem; flex-wrap:wrap;">
+        <div class="form-group" style="flex:1; min-width:160px;">
+          <label>Latitude (Kenya: -5 to 5)</label>
+          <input type="number" id="listingLat" step="any" value="${existingListing?.coordinates?.lat || ''}">
+        </div>
+        <div class="form-group" style="flex:1; min-width:160px;">
+          <label>Longitude (Kenya: 33 to 42)</label>
+          <input type="number" id="listingLng" step="any" value="${existingListing?.coordinates?.lng || ''}">
+        </div>
       </div>
       <div class="form-group">
         <label>Thumbnail Photo (optional)</label>
@@ -232,14 +352,14 @@ async function showListingForm(directorySlug, listingId) {
         <button class="btn-secondary" id="btnGenThumbnailAlt" onclick="generateThumbnailAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button>
       </div>
 
-      <h3 style="margin-top:1.5rem;">${dirData.nicheDisplay} Specific Details</h3>
+      <h3 style="margin-top:1.5rem;">${escapeListingHtml(dirData.nicheDisplay)} Specific Details</h3>
       <div id="nicheSpecificContainer"><p style="color:#666;">Loading fields...</p></div>
 
       <h3 style="margin-top:1.5rem;">FAQs</h3>
       <div id="listingFaqsContainer">
         ${(existingListing?.faqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + escapeListingHtml(faq.question) + '" id="lfaqQ' + idx + '"></div><div class="form-group"><textarea id="lfaqA' + idx + '">' + escapeListingHtml(faq.answer) + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('')}
       </div>
-      <button class="btn-primary" id="btnGenerateFaqs" onclick="generateFAQsForListing('${directorySlug}')" style="width:auto; margin-top:0.5rem;">✨ Generate FAQs with AI</button>
+      <button class="btn-primary" id="btnGenerateFaqs" onclick="generateFAQsForListing('${escapeListingHtml(directorySlug)}')" style="width:auto; margin-top:0.5rem;">✨ Generate FAQs with AI</button>
       <button class="btn-secondary" onclick="addListingFaqRow()" style="margin-left:0.5rem;">+ Add FAQ</button>
 
       <h3 style="margin-top:1.5rem;">Blog Review</h3>
@@ -255,7 +375,7 @@ async function showListingForm(directorySlug, listingId) {
         <label>Owner Story (Admin override)</label>
         <textarea id="blogOwnerStory">${escapeListingHtml(existingListing?.blogOwnerStory || '')}</textarea>
       </div>
-      <button class="btn-primary" id="btnGenerateBlog" onclick="generateBlogForListing('${directorySlug}')" style="width:auto; margin-bottom:1rem;">✨ Generate Blog with AI</button>
+      <button class="btn-primary" id="btnGenerateBlog" onclick="generateBlogForListing('${escapeListingHtml(directorySlug)}')" style="width:auto; margin-bottom:1rem;">✨ Generate Blog with AI</button>
       <div class="form-group">
         <label>Blog Title</label>
         <input type="text" id="blogTitle" value="${escapeListingHtml(existingListing?.blog?.title || '')}">
@@ -271,7 +391,7 @@ async function showListingForm(directorySlug, listingId) {
 
       <div style="display:flex; gap:1rem; margin-top:1rem; flex-wrap:wrap;">
         <button class="btn-secondary" onclick="goBackView()">Cancel</button>
-        <button class="btn-primary" id="saveListingBtn" onclick="saveListing('${directorySlug}', '${listingId || ''}')">Save Listing</button>
+        <button class="btn-primary" id="saveListingBtn" onclick="saveListing('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(listingId || '')}')">Save Listing</button>
       </div>
     </div>
   `;
@@ -672,6 +792,14 @@ async function saveListing(directorySlug, listingId) {
     const phone = formatPhoneInternational(phoneDisplay);
     const whatsapp = formatPhoneInternational(document.getElementById('listingWhatsapp').value.trim()) || phone;
     const whatsappMessage = document.getElementById('listingWhatsappMsg').value.trim();
+    const email = document.getElementById('listingEmail')?.value.trim() || '';
+    const website = document.getElementById('listingWebsite')?.value.trim() || '';
+    const hours = document.getElementById('listingHours')?.value.trim() || '';
+    const socialLinks = {
+      facebook: document.getElementById('listingSocialFacebook')?.value.trim() || '',
+      instagram: document.getElementById('listingSocialInstagram')?.value.trim() || '',
+      twitter: document.getElementById('listingSocialTwitter')?.value.trim() || ''
+    };
     const directions = document.getElementById('listingDirections').value.trim();
     const lat = parseFloat(document.getElementById('listingLat').value) || 0;
     const lng = parseFloat(document.getElementById('listingLng').value) || 0;
@@ -705,6 +833,7 @@ async function saveListing(directorySlug, listingId) {
       coOwnerUids: existingCoOwnerUids,
       summary: summary, thumbnail: existingThumbnail, thumbnailAlt: photoAlt, thumbnailStatus: 'ready',
       phone: phone, phoneDisplay: phoneDisplay, whatsapp: whatsapp, whatsappMessage: whatsappMessage,
+      email: email, website: website, hours: hours, socialLinks: socialLinks,
       directions: directions, coordinates: { lat: lat, lng: lng }, faqs: [],
       gallery: base.gallery || [],
       blogKeyword: blogKeyword, blogStandout: blogStandout, blogOwnerStory: blogOwnerStory,
@@ -796,7 +925,7 @@ function deleteListing(directorySlug, listingId) {
     transaction.update(docRef, { listings: listings, lastEditedAt: new Date().toISOString() });
   }).then(async () => {
     try {
-      const indexFn = functions.https.callable('rebuildSemanticIndex');
+      const indexFn = functions.httpsCallable('rebuildSemanticIndex');
       await indexFn();
     } catch (e) {
       console.error('Index rebuild failed:', e);

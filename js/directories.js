@@ -1,13 +1,36 @@
 // Global state
 let activeTab = 'published';
+window._dirOpportunitiesCache = [];
 
 function escapeDirHtml(str) {
-  return String(str || '')
+  return String(str == null ? '' : str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function resolveCountyForLocation(locName) {
+  const clean = String(locName || '').trim();
+  if (!clean) return '';
+  if (/^hindi(\s+town|\s+lamu)?$/i.test(clean)) return 'Lamu County';
+  if (typeof lookupKenyaCounty === 'function') {
+    return lookupKenyaCounty(clean) || '';
+  }
+  return '';
+}
+
+function dirQuickWhatsApp(phone, name) {
+  if (!phone) return alert('No phone/WhatsApp number saved for this business.');
+  const msg = `Habari! Reaching out from Kedirectory regarding ${name || 'your listing'}.`;
+  if (typeof openCustomWhatsApp === 'function') {
+    openCustomWhatsApp(phone, msg);
+    return;
+  }
+  const digits = String(phone).replace(/[^0-9]/g, '');
+  const wa = digits.startsWith('0') ? '254' + digits.slice(1) : digits;
+  window.open('https://wa.me/' + wa + '?text=' + encodeURIComponent(msg), '_blank', 'noopener');
 }
 
 // Helper function to rebuild the AI Semantic Index
@@ -21,21 +44,139 @@ async function autoRebuildIndex() {
   }
 }
 
+// Load Directory Hub Opportunities (3+ standalone niche_location pages)
+async function loadDirectoryOpportunities(forceRefresh) {
+  const panel = document.getElementById('directoryOpportunitiesPanel');
+  if (!panel) return;
+
+  if (forceRefresh) {
+    panel.innerHTML = '<div class="card" style="background:#fffbeb;border:1px solid #fde68a;margin-bottom:1rem;padding:0.85rem 1rem;"><strong>💡 Checking Directory Hub Opportunities...</strong></div>';
+  }
+
+  try {
+    const fn = functions.httpsCallable('adminGetDirectoryOpportunities');
+    const res = await fn({ minCount: 3 });
+    const opps = (res && res.data && Array.isArray(res.data.opportunities)) ? res.data.opportunities : [];
+    window._dirOpportunitiesCache = opps;
+    renderDirectoryOpportunitiesPanel(opps);
+  } catch (err) {
+    console.warn('Directory opportunities check failed:', err && err.message ? err.message : err);
+    if (forceRefresh && panel) {
+      panel.innerHTML = `<div class="card" style="background:#fef2f2;border:1px solid #fecaca;margin-bottom:1rem;padding:0.85rem 1rem;">Could not check opportunities: ${escapeDirHtml(err && err.message ? err.message : err)}</div>`;
+    }
+  }
+}
+
+function renderDirectoryOpportunitiesPanel(opps) {
+  const panel = document.getElementById('directoryOpportunitiesPanel');
+  if (!panel) return;
+
+  if (!opps || opps.length === 0) {
+    panel.innerHTML = '';
+    return;
+  }
+
+  const cardsHtml = opps.map((opp, idx) => {
+    const bizPreview = (opp.businesses || []).slice(0, 5).map(b => escapeDirHtml(b.name)).join(', ');
+    const moreCount = Math.max(0, (opp.businesses || []).length - 5);
+    return `
+      <div style="background:#ffffff;border:1px solid #fde68a;border-radius:10px;padding:12px;margin-top:10px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+        <div style="flex:1;min-width:220px;">
+          <div style="font-weight:700;color:#0f172a;font-size:0.98rem;">
+            ${escapeDirHtml(opp.nicheDisplay)} in ${escapeDirHtml(opp.locationDisplay)}
+            <span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:0.75rem;margin-left:6px;">${opp.count} standalone pages</span>
+          </div>
+          <div style="font-size:0.82rem;color:#475569;margin-top:3px;">
+            Hub slug: <code>/${escapeDirHtml(opp.suggestedSlug)}/</code> ${opp.county ? `• ${escapeDirHtml(opp.county)}` : ''}
+          </div>
+          <div style="font-size:0.8rem;color:#64748b;margin-top:3px;">
+            Businesses: ${bizPreview}${moreCount > 0 ? ` +${moreCount} more` : ''}
+          </div>
+        </div>
+        <div>
+          <button type="button" class="btn-primary" style="width:auto;background:#d97706;border-color:#d97706;" onclick="promoteDirectoryOpportunity(${idx}, this)">🚀 1-Click Promote Hub</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  panel.innerHTML = `
+    <div class="card" style="background:#fffbeb;border:1px solid #fcd34d;margin-bottom:1.25rem;padding:1rem;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <strong style="color:#92400e;font-size:1rem;">💡 Directory Hub Opportunities (${opps.length})</strong>
+          <div style="font-size:0.84rem;color:#78350f;">3+ standalone pages share the same niche &amp; town. Promote to a Directory Hub in 1 click (AI generates description + FAQs automatically).</div>
+        </div>
+        <button type="button" class="btn-secondary" style="width:auto;padding:6px 12px;font-size:0.82rem;" onclick="loadDirectoryOpportunities(true)">↻ Re-scan</button>
+      </div>
+      ${cardsHtml}
+    </div>
+  `;
+}
+
+async function promoteDirectoryOpportunity(idx, btn) {
+  const opp = (window._dirOpportunitiesCache || [])[idx];
+  if (!opp) return;
+  if (!confirm(`Promote "${opp.nicheDisplay} in ${opp.locationDisplay}" (${opp.count} standalone pages) into a published Directory Hub at /${opp.suggestedSlug}/?`)) {
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Promoting...';
+  }
+
+  try {
+    const fn = functions.httpsCallable('adminPromoteDirectoryOpportunity');
+    const res = await fn({
+      nicheSlug: opp.nicheSlug,
+      locationSlug: opp.locationSlug,
+      nicheDisplay: opp.nicheDisplay,
+      locationDisplay: opp.locationDisplay,
+      county: opp.county || resolveCountyForLocation(opp.locationDisplay)
+    });
+    const msg = (res && res.data && res.data.message) || `Directory Hub /${opp.suggestedSlug}/ created!`;
+    alert(msg);
+    await loadDirectoryOpportunities(false);
+  } catch (err) {
+    console.error('Promote directory opportunity failed:', err);
+    alert('Failed to promote directory: ' + (err && err.message ? err.message : err));
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🚀 1-Click Promote Hub';
+    }
+  }
+}
+
 // Load directory list with Published/Drafts tabs
 function loadDirectoryList() {
   const content = document.getElementById('content');
-  content.innerHTML = '<div class="tabs"><button class="tab ' + (activeTab === 'published' ? 'active' : '') + '" onclick="switchTab(\'published\')" id="tabPublished">Published</button><button class="tab ' + (activeTab === 'drafts' ? 'active' : '') + '" onclick="switchTab(\'drafts\')" id="tabDrafts">Drafts</button></div><div style="margin-bottom:1rem;"><button class="btn-primary" onclick="showCreateDirectoryForm()" style="width:auto;">+ Create New Directory</button></div><div id="directoryList" class="card-grid"></div>';
+  content.innerHTML =
+    '<div class="tabs"><button class="tab ' + (activeTab === 'published' ? 'active' : '') + '" onclick="switchTab(\'published\')" id="tabPublished">Published</button><button class="tab ' + (activeTab === 'drafts' ? 'active' : '') + '" onclick="switchTab(\'drafts\')" id="tabDrafts">Drafts</button></div>' +
+    '<div style="display:flex;gap:0.65rem;flex-wrap:wrap;align-items:center;margin-bottom:1rem;">' +
+      '<button class="btn-primary" onclick="showCreateDirectoryForm()" style="width:auto;">+ Create New Directory</button>' +
+      '<button class="btn-secondary" onclick="loadDirectoryOpportunities(true)" style="width:auto;">💡 Scan Hub Opportunities</button>' +
+    '</div>' +
+    '<div id="directoryOpportunitiesPanel"></div>' +
+    '<div id="directoryList" class="card-grid"></div>';
 
   if (typeof navigateToView === 'function') {
     navigateToView('directories', null);
   }
 
-  db.collection('directories').onSnapshot((snapshot) => {
+  if (typeof window._dirUnsub === 'function') {
+    window._dirUnsub();
+    window._dirUnsub = null;
+  }
+
+  window._dirUnsub = db.collection('directories').onSnapshot((snapshot) => {
     const directories = [];
     snapshot.forEach(doc => { directories.push({ id: doc.id, ...doc.data() }); });
     window.allDirectories = directories;
     renderDirectoryCards(directories, activeTab);
   });
+
+  loadDirectoryOpportunities(false);
 }
 
 function switchTab(tab) {
@@ -53,7 +194,18 @@ function renderDirectoryCards(directories, filter) {
   container.innerHTML = filtered.map(dir => {
     let displayTitle = dir.nicheDisplay + ' in ' + dir.locationDisplay;
     if (dir.categoryTag) displayTitle = dir.categoryTag + ' ' + dir.nicheDisplay + ' in ' + dir.locationDisplay;
-    return '<div class="card"><div style="display:flex; justify-content:space-between; align-items:start;"><span class="status-badge status-' + (dir.status === 'published' ? 'published' : 'draft') + '">' + dir.status + '</span></div><h3 style="margin:0.5rem 0;">' + escapeDirHtml(displayTitle) + '</h3><p style="color:#666; font-size:0.9rem;">' + (dir.listings ? dir.listings.length : 0) + ' listings</p><p style="color:#999; font-size:0.8rem;">Last edited: ' + new Date(dir.lastEditedAt).toLocaleDateString('en-KE') + '</p><div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="editDirectory(\'' + dir.id + '\')">Edit</button>' + (dir.status === 'draft' ? '<button class="btn-success" onclick="changeDirectoryStatus(\'' + dir.id + '\', \'published\')">Publish</button>' : '<button class="btn-secondary" onclick="changeDirectoryStatus(\'' + dir.id + '\', \'draft\')">Unpublish</button>') + '<button class="btn-danger" onclick="deleteDirectory(\'' + dir.id + '\', this)">Delete</button></div></div>';
+
+    const isWorkerCreated = Boolean(dir.createdByWorkerUid || dir.workerSource === 'worker_app');
+    const hasWorkerListings = Array.isArray(dir.workerUids) && dir.workerUids.length > 0;
+    const workerBadge = isWorkerCreated
+      ? '<span class="status-badge" style="background:#e0e7ff;color:#3730a3;">👷 Worker</span>'
+      : (hasWorkerListings ? '<span class="status-badge" style="background:#eef2ff;color:#4338ca;">👷 +' + dir.workerUids.length + ' worker</span>' : '');
+    const promotedBadge = dir.promotedFromStandalone
+      ? '<span class="status-badge" style="background:#fef3c7;color:#92400e;">🚀 Promoted Hub</span>'
+      : '';
+
+    const safeId = escapeDirHtml(dir.id);
+    return '<div class="card"><div style="display:flex; justify-content:space-between; align-items:start; gap:6px; flex-wrap:wrap;"><span class="status-badge status-' + (dir.status === 'published' ? 'published' : 'draft') + '">' + escapeDirHtml(dir.status) + '</span><div style="display:flex;gap:4px;flex-wrap:wrap;">' + workerBadge + promotedBadge + '</div></div><h3 style="margin:0.5rem 0;">' + escapeDirHtml(displayTitle) + '</h3><p style="color:#666; font-size:0.9rem;">' + (dir.listings ? dir.listings.length : 0) + ' listings' + (dir.county ? ' • ' + escapeDirHtml(dir.county) : '') + '</p><p style="color:#999; font-size:0.8rem;">Last edited: ' + new Date(dir.lastEditedAt).toLocaleDateString('en-KE') + '</p><div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="editDirectory(\'' + safeId + '\')">Edit</button>' + (dir.status === 'draft' ? '<button class="btn-success" onclick="changeDirectoryStatus(\'' + safeId + '\', \'published\')">Publish</button>' : '<button class="btn-secondary" onclick="changeDirectoryStatus(\'' + safeId + '\', \'draft\')">Unpublish</button>') + '<button class="btn-danger" onclick="deleteDirectory(\'' + safeId + '\', this)">Delete</button></div></div>';
   }).join('');
   
   if (typeof updateBackButtonVisibility === 'function') {
@@ -61,9 +213,24 @@ function renderDirectoryCards(directories, filter) {
   }
 }
 
+function autoFillDirectoryCounty() {
+  const locEl = document.getElementById('locationName');
+  const countyEl = document.getElementById('locationCounty');
+  if (!locEl || !countyEl) return;
+  const isHindi = /^hindi(\s+town|\s+lamu)?$/i.test(locEl.value.trim());
+  const detected = resolveCountyForLocation(locEl.value);
+  if (isHindi) {
+    countyEl.value = 'Lamu County';
+    countyEl.dataset.autoFilled = '1';
+  } else if (detected && (!countyEl.value.trim() || countyEl.dataset.autoFilled === '1')) {
+    countyEl.value = detected;
+    countyEl.dataset.autoFilled = '1';
+  }
+}
+
 function showCreateDirectoryForm() {
   const content = document.getElementById('content');
-  content.innerHTML = '<div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:1rem;"><button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button><h2>Create New Directory</h2></div><div class="card"><div class="form-group"><label>Business Type / Niche *</label><input type="text" id="nicheType" placeholder="e.g., Guesthouse, Nightclub, Supermarket" oninput="updateSlugPreview()" list="nicheSuggestions"><datalist id="nicheSuggestions"><option value="Guesthouse"><option value="Hotel"><option value="Apartment"><option value="School"><option value="Health Facility"><option value="Nightclub"><option value="Supermarket"><option value="Restaurant"><option value="Gym"><option value="Salon"><option value="Pharmacy"><option value="Hardware"><option value="Church"><option value="Car Wash"></datalist></div><div class="form-group"><label>Location Name *</label><input type="text" id="locationName" placeholder="e.g., Mpeketoni" oninput="updateSlugPreview()"></div><div class="form-group"><label>County</label><input type="text" id="locationCounty" placeholder="e.g., Lamu"></div><div class="form-group"><label>Sub-County</label><input type="text" id="locationSubCounty" placeholder="e.g., Mpeketoni Ward"></div><div class="form-group"><label>Category Tag (optional)</label><input type="text" id="categoryTag" placeholder="e.g., Luxury, Budget, Premium" oninput="updateSlugPreview()"></div><div class="form-group"><label>Directory Slug (auto-generated)</label><input type="text" id="directorySlug" readonly style="background:#f5f5f5;"></div><div class="form-group"><label>Location Description</label><textarea id="locationDescription" placeholder="Describe this location or use AI..."></textarea><button class="btn-secondary" id="btnGenLocDesc" onclick="generateLocationDesc()" style="width:auto; margin-top:0.5rem;">✨ Generate Location Description</button></div><div class="form-group"><label>Hero Image</label><input type="file" id="heroImageFile" accept="image/*"><div id="heroPreview"></div></div><div class="form-group"><label>Hero Image Alt Text</label><input type="text" id="heroImageAlt" placeholder="Describe the hero image"><button class="btn-secondary" id="btnGenHeroAlt" onclick="generateHeroAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button></div><div style="display:flex; gap:1rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="loadDirectoryList()">Cancel</button><button class="btn-secondary" id="btnDraft" onclick="saveDirectory(\'draft\')">Save as Draft</button><button class="btn-primary" id="btnPublish" onclick="saveDirectory(\'published\')">Save & Publish</button></div></div>';
+  content.innerHTML = '<div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:1rem;"><button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button><h2>Create New Directory</h2></div><div class="card"><div class="form-group"><label>Business Type / Niche *</label><input type="text" id="nicheType" placeholder="e.g., Guesthouse, Nightclub, Supermarket" oninput="updateSlugPreview()" list="nicheSuggestions"><datalist id="nicheSuggestions"><option value="Guesthouse"><option value="Hotel"><option value="Apartment"><option value="School"><option value="Health Facility"><option value="Nightclub"><option value="Supermarket"><option value="Restaurant"><option value="Gym"><option value="Salon"><option value="Pharmacy"><option value="Hardware"><option value="Church"><option value="Car Wash"></datalist></div><div class="form-group"><label>Location Name *</label><input type="text" id="locationName" placeholder="e.g., Mpeketoni" oninput="autoFillDirectoryCounty(); updateSlugPreview();"></div><div class="form-group"><label>County (auto-fills from Kenyan town)</label><input type="text" id="locationCounty" placeholder="e.g., Lamu County" oninput="this.dataset.autoFilled=\'0\'"></div><div class="form-group"><label>Sub-County</label><input type="text" id="locationSubCounty" placeholder="e.g., Mpeketoni Ward"></div><div class="form-group"><label>Category Tag (optional)</label><input type="text" id="categoryTag" placeholder="e.g., Luxury, Budget, Premium" oninput="updateSlugPreview()"></div><div class="form-group"><label>Directory Slug (auto-generated)</label><input type="text" id="directorySlug" readonly style="background:#f5f5f5;"></div><div class="form-group"><label>Location Description</label><textarea id="locationDescription" placeholder="Describe this location or use AI..."></textarea><button class="btn-secondary" id="btnGenLocDesc" onclick="generateLocationDesc()" style="width:auto; margin-top:0.5rem;">✨ Generate Location Description</button></div><div class="form-group"><label>Hero Image</label><input type="file" id="heroImageFile" accept="image/*"><div id="heroPreview"></div></div><div class="form-group"><label>Hero Image Alt Text</label><input type="text" id="heroImageAlt" placeholder="Describe the hero image"><button class="btn-secondary" id="btnGenHeroAlt" onclick="generateHeroAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button></div><div style="display:flex; gap:1rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="loadDirectoryList()">Cancel</button><button class="btn-secondary" id="btnDraft" onclick="saveDirectory(\'draft\')">Save as Draft</button><button class="btn-primary" id="btnPublish" onclick="saveDirectory(\'published\')">Save & Publish</button></div></div>';
 
   if (typeof navigateToView === 'function') {
     navigateToView('create-directory', null);
@@ -174,6 +341,9 @@ async function saveDirectory(status) {
   try {
     const nicheType = document.getElementById('nicheType').value.trim();
     const locationName = document.getElementById('locationName').value.trim();
+    const countyInput = document.getElementById('locationCounty') ? document.getElementById('locationCounty').value.trim() : '';
+    const county = countyInput || resolveCountyForLocation(locationName);
+    const subCounty = document.getElementById('locationSubCounty') ? document.getElementById('locationSubCounty').value.trim() : '';
     const categoryTag = document.getElementById('categoryTag').value.trim();
     const locationDescription = document.getElementById('locationDescription').value.trim();
     const slug = document.getElementById('directorySlug').value;
@@ -190,6 +360,7 @@ async function saveDirectory(status) {
     const data = {
       directory: slug, nicheSlug: nicheSlug, nicheDisplay: nicheDisplay,
       location: locationName.toLowerCase().replace(/\s+/g, '-'), locationDisplay: locationName,
+      county: county, subCounty: subCounty,
       categoryTag: categoryTag, locationDescription: locationDescription,
       heroImage: '', heroImageAlt: heroAlt, heroImageStatus: 'pending',
       status: status, lastModified: now, lastEditedAt: now, listings: [], globalFaqs: []
@@ -234,24 +405,29 @@ function editDirectory(slug) {
       const claimBadge = listing.verified
         ? '<span style="background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600;">Claimed</span>'
         : '<span style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600;">Unclaimed</span>';
+      const workerBadge = (listing.createdByWorkerUid || listing.workerSource === 'worker_app')
+        ? '<span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600; margin-left:4px;">👷 Worker</span>'
+        : '';
+      const waTarget = listing.whatsapp || listing.phone || listing.phoneDisplay || '';
 
       return `
         <div class="listing-item" onclick="showListingForm('${safeSlug}', '${safeLid}')" style="flex-wrap:wrap; gap:0.75rem;">
           <img src="${escapeDirHtml(listing.thumbnail || '')}" alt="${escapeDirHtml(listing.thumbnailAlt || '')}">
           <div class="listing-item-info" style="flex:1; min-width:180px;">
-            <h3 style="margin:0 0 4px 0;">#${posDisplay} • ${escapeDirHtml(listing.name)} ${claimBadge}</h3>
+            <h3 style="margin:0 0 4px 0;">#${posDisplay} • ${escapeDirHtml(listing.name)} ${claimBadge}${workerBadge}</h3>
             <p style="margin:0; font-size:0.85rem; color:#555;">Annual Plan: <strong>KES ${priceDisplay.toLocaleString('en-KE')}/yr</strong> | ${escapeDirHtml(listing.phoneDisplay || 'No phone')}</p>
           </div>
           <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;" onclick="event.stopPropagation()">
             <button type="button" class="btn-secondary" style="width:auto; padding:0.4rem 0.7rem; font-size:0.82rem;" onclick="quickUpdateListingPosition('${safeSlug}', '${safeLid}')">📍 Pos #${posDisplay}</button>
             <button type="button" class="btn-secondary" style="width:auto; padding:0.4rem 0.7rem; font-size:0.82rem;" onclick="quickUpdateListingPrice('${safeSlug}', '${safeLid}')">💰 KES ${priceDisplay.toLocaleString('en-KE')}</button>
+            ${waTarget ? `<button type="button" class="btn-success" style="width:auto; padding:0.4rem 0.7rem; font-size:0.82rem;" data-phone="${escapeDirHtml(waTarget)}" data-name="${escapeDirHtml(listing.name)}" onclick="dirQuickWhatsApp(this.dataset.phone, this.dataset.name)">💬 WhatsApp</button>` : ''}
             <button type="button" class="btn-danger" style="width:auto;" onclick="deleteListing('${safeSlug}', '${safeLid}')">Delete</button>
           </div>
         </div>
       `;
     }).join('');
     
-    content.innerHTML = '<div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:0.5rem;"><button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button><h2>Edit: ' + escapeDirHtml(displayTitle) + '</h2></div><span class="status-badge status-' + (data.status === 'published' ? 'published' : 'draft') + '">' + data.status + '</span><div class="card" style="margin-top:1rem;"><div class="form-group"><label>Location Description</label><textarea id="editDescription">' + escapeDirHtml(data.locationDescription || '') + '</textarea><button class="btn-secondary" id="btnGenLocDescEdit" onclick="generateLocationDescEdit()" style="width:auto; margin-top:0.5rem;">✨ Generate Location Description</button></div><div class="form-group"><label>Hero Image</label><input type="file" id="editHeroFile" accept="image/*"><div id="heroPreview">' + (data.heroImage ? '<img src="' + escapeDirHtml(data.heroImage) + '" alt="' + escapeDirHtml(data.heroImageAlt || '') + '" class="image-preview">' : '') + '</div></div><div class="form-group"><label>Hero Alt Text</label><input type="text" id="editHeroAlt" value="' + escapeDirHtml(data.heroImageAlt || '') + '"><button class="btn-secondary" id="btnGenHeroAlt" onclick="generateHeroAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button></div><button class="btn-primary" id="btnUpdateDir" onclick="updateDirectory(\'' + safeSlug + '\')">Update Directory</button>' + (data.status === 'draft' ? '<button class="btn-success" id="btnPubNow" onclick="changeDirectoryStatus(\'' + safeSlug + '\', \'published\')">Publish Now</button>' : '<button class="btn-secondary" id="btnUnpub" onclick="changeDirectoryStatus(\'' + safeSlug + '\', \'draft\')">Unpublish</button>') + '</div><h3 style="margin-top:1.5rem;">Listings (' + ((data.listings || []).length) + '/10)</h3><button class="btn-primary" onclick="showListingForm(\'' + safeSlug + '\')" style="width:auto;">+ Add Listing</button><div id="listingsList" style="margin-top:1rem;">' + listingsHtml + '</div><h3 style="margin-top:1.5rem;">Global FAQs</h3><button class="btn-secondary" id="btnGenGlobalFaqs" onclick="generateGlobalFaqs(\'' + safeSlug + '\')" style="width:auto; margin-bottom:1rem;">✨ Generate Global FAQs</button><div id="globalFaqsContainer">' + (data.globalFaqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + escapeDirHtml(faq.question) + '" id="faqQ' + idx + '"></div><div class="form-group"><textarea id="faqA' + idx + '">' + escapeDirHtml(faq.answer) + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('') + '</div><button class="btn-secondary" onclick="addGlobalFaqRow()">+ Add FAQ</button><button class="btn-primary" id="btnSaveFaqs" onclick="saveGlobalFaqs(\'' + safeSlug + '\')" style="margin-top:1rem;">Save FAQs</button>';
+    content.innerHTML = '<div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:0.5rem;"><button class="back-button-header" onclick="goBackView()" style="display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; border:1px solid #ddd; background:white; cursor:pointer; font-size:1.2rem;">←</button><h2>Edit: ' + escapeDirHtml(displayTitle) + '</h2></div><span class="status-badge status-' + (data.status === 'published' ? 'published' : 'draft') + '">' + escapeDirHtml(data.status) + '</span><div class="card" style="margin-top:1rem;"><div class="form-group"><label>Location Description</label><textarea id="editDescription">' + escapeDirHtml(data.locationDescription || '') + '</textarea><button class="btn-secondary" id="btnGenLocDescEdit" onclick="generateLocationDescEdit()" style="width:auto; margin-top:0.5rem;">✨ Generate Location Description</button></div><div class="form-group"><label>Hero Image</label><input type="file" id="editHeroFile" accept="image/*"><div id="heroPreview">' + (data.heroImage ? '<img src="' + escapeDirHtml(data.heroImage) + '" alt="' + escapeDirHtml(data.heroImageAlt || '') + '" class="image-preview">' : '') + '</div></div><div class="form-group"><label>Hero Alt Text</label><input type="text" id="editHeroAlt" value="' + escapeDirHtml(data.heroImageAlt || '') + '"><button class="btn-secondary" id="btnGenHeroAlt" onclick="generateHeroAlt()" style="width:auto; margin-top:0.5rem;">✨ Generate Alt Text</button></div><button class="btn-primary" id="btnUpdateDir" onclick="updateDirectory(\'' + safeSlug + '\')">Update Directory</button>' + (data.status === 'draft' ? '<button class="btn-success" id="btnPubNow" onclick="changeDirectoryStatus(\'' + safeSlug + '\', \'published\')">Publish Now</button>' : '<button class="btn-secondary" id="btnUnpub" onclick="changeDirectoryStatus(\'' + safeSlug + '\', \'draft\')">Unpublish</button>') + '</div><h3 style="margin-top:1.5rem;">Listings (' + ((data.listings || []).length) + '/10)</h3><button class="btn-primary" onclick="showListingForm(\'' + safeSlug + '\')" style="width:auto;">+ Add Listing</button><div id="listingsList" style="margin-top:1rem;">' + listingsHtml + '</div><h3 style="margin-top:1.5rem;">Global FAQs</h3><button class="btn-secondary" id="btnGenGlobalFaqs" onclick="generateGlobalFaqs(\'' + safeSlug + '\')" style="width:auto; margin-bottom:1rem;">✨ Generate Global FAQs</button><div id="globalFaqsContainer">' + (data.globalFaqs || []).map((faq, idx) => '<div class="faq-row"><div class="form-group"><input value="' + escapeDirHtml(faq.question) + '" id="faqQ' + idx + '"></div><div class="form-group"><textarea id="faqA' + idx + '">' + escapeDirHtml(faq.answer) + '</textarea></div><button class="btn-danger" onclick="this.parentElement.remove()">X</button></div>').join('') + '</div><button class="btn-secondary" onclick="addGlobalFaqRow()">+ Add FAQ</button><button class="btn-primary" id="btnSaveFaqs" onclick="saveGlobalFaqs(\'' + safeSlug + '\')" style="margin-top:1rem;">Save FAQs</button>';
 
     if (typeof navigateToView === 'function') {
       navigateToView('directory-detail', null);

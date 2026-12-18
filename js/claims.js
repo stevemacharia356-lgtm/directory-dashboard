@@ -18,7 +18,7 @@ function setClaimsHtml(elementId, html) {
 }
 
 function escapeClaimsHtml(str) {
-  return String(str || '')
+  return String(str == null ? '' : str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -32,6 +32,20 @@ function slugifySubmissionPart(str) {
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+function claimsWhatsAppOutreach(phone, msg) {
+  if (!phone) {
+    alert('No Phone or WhatsApp number available for this record.');
+    return;
+  }
+  if (typeof openCustomWhatsApp === 'function') {
+    openCustomWhatsApp(phone, msg);
+    return;
+  }
+  const digits = String(phone).replace(/[^0-9]/g, '');
+  const wa = digits.startsWith('0') ? '254' + digits.slice(1) : digits;
+  window.open('https://wa.me/' + wa + '?text=' + encodeURIComponent(msg), '_blank', 'noopener');
 }
 
 function getClaimedStandingInfo(listing) {
@@ -129,7 +143,7 @@ function switchClaimsTab(tab) {
 }
 
 // =========================================================================
-// TAB 1: PENDING CLAIMS
+// TAB 1: PENDING CLAIMS (SUPPORTS BOTH DIRECTORIES AND __business__)
 // =========================================================================
 async function renderPendingClaims() {
   setClaimsHtml('claimsList', '<p>Loading pending claims...</p>');
@@ -151,36 +165,67 @@ async function renderPendingClaims() {
 
     for (const claim of claims) {
       let listingName = claim.listingName || 'Unknown Listing';
-      let directoryName = claim.directoryId;
+      let directoryName = claim.directoryId || '';
+      let ownerPhone = '';
+      let isWorkerCreated = false;
+      const isStandaloneBiz = claim.directoryId === '__business__';
 
       try {
-        const dirDoc = await db.collection('directories').doc(claim.directoryId).get();
-        if (dirDoc.exists) {
-          const dirData = dirDoc.data();
-          directoryName = dirData.nicheDisplay + ' in ' + dirData.locationDisplay;
-          const listing = (dirData.listings || []).find(l => l.id === claim.listingId || l.slug === claim.listingId);
-          if (listing) listingName = listing.name;
+        if (isStandaloneBiz) {
+          const bizDoc = await db.collection('businesses').doc(claim.listingId).get();
+          if (bizDoc.exists) {
+            const b = bizDoc.data();
+            listingName = b.name || listingName;
+            const routePath = (b.routeType === 'niche_location' && b.routeDirectory)
+              ? `/${b.routeDirectory}/${b.slug || bizDoc.id}/`
+              : `/business/${b.slug || bizDoc.id}/`;
+            directoryName = `Standalone Business (${b.nicheDisplay || b.category || ''} in ${b.locationDisplay || b.location || ''}) • ${routePath}`;
+            ownerPhone = b.whatsapp || b.phoneDisplay || b.phone || '';
+            isWorkerCreated = Boolean(b.createdByWorkerUid || b.workerSource === 'worker_app');
+          } else {
+            directoryName = 'Standalone Business (__business__)';
+          }
+        } else {
+          const dirDoc = await db.collection('directories').doc(claim.directoryId).get();
+          if (dirDoc.exists) {
+            const dirData = dirDoc.data();
+            directoryName = (dirData.nicheDisplay || '') + ' in ' + (dirData.locationDisplay || '');
+            const listing = (dirData.listings || []).find(l => l.id === claim.listingId || l.slug === claim.listingId);
+            if (listing) {
+              listingName = listing.name || listingName;
+              ownerPhone = listing.whatsapp || listing.phoneDisplay || listing.phone || '';
+              isWorkerCreated = Boolean(listing.createdByWorkerUid || listing.workerSource === 'worker_app');
+            }
+          }
         }
       } catch (e) {
-        console.error("Error fetching directory context:", e);
+        console.error('Error fetching claim target context:', e);
       }
 
       const safeClaimId = escapeClaimsHtml(claim.id);
       const safeDirId = escapeClaimsHtml(claim.directoryId);
       const safeListingId = escapeClaimsHtml(claim.listingId);
       const safeOwnerUid = escapeClaimsHtml(claim.ownerUid);
+      const workerBadge = isWorkerCreated
+        ? '<span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:700; margin-left:6px;">👷 Worker Page</span>'
+        : '';
+      const standaloneBadge = isStandaloneBiz
+        ? '<span style="background:#f1f5f9; color:#334155; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600; margin-left:6px;">Standalone</span>'
+        : '';
 
       html += `
         <div class="card" style="margin-bottom: 1rem; border-left: 4px solid #ffc107;">
           <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
-            <div>
-              <h3 style="margin: 0;">${escapeClaimsHtml(listingName)}</h3>
-              <p style="color: #666; margin: 5px 0;">Directory: ${escapeClaimsHtml(directoryName)}</p>
+            <div style="flex:1; min-width:220px;">
+              <h3 style="margin: 0;">${escapeClaimsHtml(listingName)}${standaloneBadge}${workerBadge}</h3>
+              <p style="color: #666; margin: 5px 0;">Target: ${escapeClaimsHtml(directoryName)}</p>
               <p style="margin: 5px 0;"><strong>Claimed by:</strong> ${escapeClaimsHtml(claim.ownerEmail)}</p>
+              ${ownerPhone ? `<p style="margin: 5px 0; font-size:0.88rem; color:#334155;"><strong>Business Phone:</strong> ${escapeClaimsHtml(ownerPhone)}</p>` : ''}
             </div>
-            <div>
-              <button class="btn-primary" onclick="approveClaim('${safeClaimId}', '${safeDirId}', '${safeListingId}', '${safeOwnerUid}')">Approve</button>
-              <button class="btn-secondary" onclick="rejectClaim('${safeClaimId}')" style="margin-top: 5px; background: #dc3545; color: white; border: none;">Reject</button>
+            <div style="display:flex; flex-direction:column; gap:6px; min-width:130px;">
+              <button class="btn-primary" onclick="approveClaim('${safeClaimId}', '${safeDirId}', '${safeListingId}', '${safeOwnerUid}')">✅ Approve</button>
+              ${ownerPhone ? `<button type="button" class="btn-success" data-phone="${escapeClaimsHtml(ownerPhone)}" data-name="${escapeClaimsHtml(listingName)}" onclick="claimsWhatsAppOutreach(this.dataset.phone, 'Habari! Reaching out from Kedirectory regarding your claim for ' + this.dataset.name + '.')">💬 WhatsApp</button>` : ''}
+              <button class="btn-secondary" onclick="rejectClaim('${safeClaimId}')" style="background: #dc3545; color: white; border: none;">❌ Reject</button>
             </div>
           </div>
         </div>
@@ -271,6 +316,7 @@ function drawSubmissionsFilter() {
       rejected: { border: '#dc2626', badgeBg: '#fee2e2', badgeText: '#b91c1c', label: '❌ Rejected' }
     };
     const st = statusColors[sub.status] || statusColors.pending;
+    const subPhone = sub.whatsapp || sub.phoneDisplay || sub.phone || '';
 
     let dupesHtml = '';
     if (dupes.length > 0 && sub.status === 'pending') {
@@ -360,6 +406,7 @@ function drawSubmissionsFilter() {
             <button class="btn-success" style="width:auto;" onclick="approveSubmissionStandalone('${safeId}', this)">
               🚀 Approve → Standalone Page
             </button>
+            ${subPhone ? `<button type="button" class="btn-success" style="width:auto; background:#16a34a;" data-phone="${escapeClaimsHtml(subPhone)}" data-name="${escapeClaimsHtml(sub.name)}" onclick="claimsWhatsAppOutreach(this.dataset.phone, 'Habari! Reaching out from Kedirectory regarding your new business submission for ' + this.dataset.name + '.')">💬 WhatsApp Owner</button>` : ''}
             <button class="btn-danger" style="width:auto;" onclick="rejectSubmission('${safeId}', this)">
               ❌ Reject
             </button>
@@ -369,10 +416,13 @@ function drawSubmissionsFilter() {
     } else if (sub.status === 'approved' && sub.approvedTarget) {
       const targetUrl = sub.approvedTarget.url ? `https://kedirectory.co.ke${sub.approvedTarget.url}` : '';
       actionPanelHtml = `
-        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:0.65rem; margin-top:0.75rem; font-size:0.86rem; color:#166534;">
-          <strong>Approved (${escapeClaimsHtml(sub.approvedMode === 'existing_directory' ? 'Added to Directory' : 'Standalone Page')})</strong>
-          ${targetUrl ? `• URL: <a href="${escapeClaimsHtml(targetUrl)}" target="_blank" rel="noopener">${escapeClaimsHtml(targetUrl)}</a>` : ''}
-          ${sub.approvedBy ? `• By: ${escapeClaimsHtml(sub.approvedBy)}` : ''}
+        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:0.65rem; margin-top:0.75rem; font-size:0.86rem; color:#166534; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.5rem;">
+          <div>
+            <strong>Approved (${escapeClaimsHtml(sub.approvedMode === 'existing_directory' ? 'Added to Directory' : 'Standalone Page')})</strong>
+            ${targetUrl ? `• URL: <a href="${escapeClaimsHtml(targetUrl)}" target="_blank" rel="noopener">${escapeClaimsHtml(targetUrl)}</a>` : ''}
+            ${sub.approvedBy ? `• By: ${escapeClaimsHtml(sub.approvedBy)}` : ''}
+          </div>
+          ${subPhone ? `<button type="button" class="btn-success" style="width:auto; padding:0.3rem 0.7rem; font-size:0.82rem;" data-phone="${escapeClaimsHtml(subPhone)}" data-name="${escapeClaimsHtml(sub.name)}" data-url="${escapeClaimsHtml(targetUrl)}" onclick="claimsWhatsAppOutreach(this.dataset.phone, 'Habari! Your business ' + this.dataset.name + ' has been approved on Kedirectory: ' + (this.dataset.url || 'https://owners.kedirectory.co.ke'))">💬 WhatsApp</button>` : ''}
         </div>
       `;
     } else if (sub.status === 'rejected') {
@@ -650,6 +700,8 @@ function drawClaimedListingsFilter() {
     const posDisplay = l.directoryPosition || item.arrayPos;
     const hasDraft = !!(l.draft && typeof l.draft === 'object');
     const draftCountNum = hasDraft ? Number(l.draft.editCount || 1) : 0;
+    const isWorker = Boolean(l.createdByWorkerUid || l.workerSource === 'worker_app');
+    const waTarget = l.whatsapp || l.phoneDisplay || l.phone || '';
 
     const borderColor = st.isLocked ? '#dc2626' : '#16a34a';
     const toggleBtn = st.isLocked
@@ -660,14 +712,21 @@ function drawClaimedListingsFilter() {
       ? ''
       : `<button class="btn-secondary" style="width:auto;" onclick="quickSetClaimedPosition('${safeDirId}', '${safeLid}')">📍 Pos #${posDisplay}</button>`;
     const editBtn = item.isBusiness
-      ? `<button class="btn-secondary" style="width:auto;" onclick="navigateTo('business')">Edit in Business Pages</button>`
+      ? `<button class="btn-secondary" style="width:auto;" onclick="if(typeof editBusiness==='function'){if(typeof setActiveNav==='function')setActiveNav('business');editBusiness('${safeLid}');}else{navigateTo('business');}">Edit Business</button>`
       : `<button class="btn-secondary" style="width:auto;" onclick="showListingForm('${safeDirId}', '${safeLid}')">Edit / Manage</button>`;
+
+    const waDefaultMsg = st.isLocked
+      ? `Habari! Your Kedirectory plan for "${l.name || 'your business'}" (KES ${priceKES}) needs renewal to reactivate Call & WhatsApp buttons. Renew anytime at https://owners.kedirectory.co.ke`
+      : `Habari! Checking in from Kedirectory regarding "${l.name || 'your business'}".`;
 
     html += `
       <div class="card" style="margin-bottom: 1rem; border-left: 4px solid ${borderColor};">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem;">
           <div style="flex:1; min-width:240px;">
-            <h3 style="margin:0 0 0.25rem 0;">${escapeClaimsHtml(l.name || 'Unnamed Listing')}</h3>
+            <h3 style="margin:0 0 0.25rem 0;">
+              ${escapeClaimsHtml(l.name || 'Unnamed Listing')}
+              ${isWorker ? '<span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:700; margin-left:6px;">👷 Worker</span>' : ''}
+            </h3>
             <p style="color:#666; margin:4px 0;">${escapeClaimsHtml(item.directoryName)} ${item.isBusiness ? '' : `• Position #${posDisplay}`} • KES ${priceKES.toLocaleString('en-KE')}/yr</p>
             <p style="margin:6px 0;">
               <span style="display:inline-block; background:${st.bg}; color:${st.color}; padding:0.2rem 0.65rem; border-radius:12px; font-size:0.82rem; font-weight:600;">${escapeClaimsHtml(st.label)}</span>
@@ -678,6 +737,7 @@ function drawClaimedListingsFilter() {
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
             ${posBtn}
             <button class="btn-secondary" style="width:auto;" onclick="quickSetClaimedPrice('${safeDirId}', '${safeLid}')">💰 Price</button>
+            ${waTarget ? `<button type="button" class="btn-success" style="width:auto;" data-phone="${escapeClaimsHtml(waTarget)}" data-msg="${escapeClaimsHtml(waDefaultMsg)}" onclick="claimsWhatsAppOutreach(this.dataset.phone, this.dataset.msg)">💬 WhatsApp</button>` : ''}
             ${editBtn}
             ${toggleBtn}
           </div>

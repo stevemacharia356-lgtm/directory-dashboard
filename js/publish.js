@@ -1,3 +1,12 @@
+function escapePubHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Helper function to rebuild the AI Semantic Index
 async function autoRebuildIndex() {
   try {
@@ -22,19 +31,59 @@ async function triggerPublish(btnElement) {
     const triggerFn = functions.httpsCallable('triggerPublish');
     await triggerFn();
     
-    btn.textContent = '✓ Build & AI Index Triggered';
-    setTimeout(() => { btn.textContent = '🚀 Publish All Changes'; btn.disabled = false; }, 3000);
+    if (btn) {
+      btn.textContent = '✓ Build & AI Index Triggered';
+      setTimeout(() => { btn.textContent = '🚀 Publish All Changes'; btn.disabled = false; }, 3000);
+    }
+    setTimeout(() => {
+      if (document.getElementById('buildStatusContent')) loadBuildStatus();
+    }, 2500);
   } catch (error) {
     console.error('Publish failed:', error);
-    btn.textContent = '✗ Failed. Try Again';
-    setTimeout(() => { btn.textContent = '🚀 Publish All Changes'; btn.disabled = false; }, 3000);
+    if (btn) {
+      btn.textContent = '✗ Failed. Try Again';
+      setTimeout(() => { btn.textContent = '🚀 Publish All Changes'; btn.disabled = false; }, 3000);
+    }
   }
 }
 
-// Load build status from GitHub Actions
+// Load build status from Firestore system/build_status & GitHub Actions
 async function loadBuildStatus() {
   const content = document.getElementById('content');
-  content.innerHTML = '<h2>Build Status</h2><div style="margin-bottom:1rem;"><button class="btn-primary" id="btnPublishAll" onclick="triggerPublish(this)" style="width:auto;">🚀 Publish All Changes</button></div><div id="buildStatusContent" class="card"><p>Loading build status...</p></div>';
+  if (!content) return;
+
+  content.innerHTML = '<h2>Build Status</h2><div style="margin-bottom:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;"><button class="btn-primary" id="btnPublishAll" onclick="triggerPublish(this)" style="width:auto;">🚀 Publish All Changes</button><button class="btn-secondary" onclick="loadBuildStatus()" style="width:auto;">↻ Refresh Status</button></div><div id="dirtyFlagStatusCard" style="margin-bottom:1rem;"></div><div id="buildStatusContent" class="card"><p>Loading build status...</p></div>';
+
+  // Load Firestore system/build_status
+  try {
+    const bSnap = await db.collection('system').doc('build_status').get();
+    const bData = bSnap.exists ? bSnap.data() : {};
+    const isDirty = bData.dirty === true;
+    const lastDeployed = bData.lastDeployedAt
+      ? new Date(bData.lastDeployedAt).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })
+      : 'Not yet recorded';
+    const lastDirtyAt = bData.lastDirtyAt
+      ? new Date(bData.lastDirtyAt).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })
+      : '';
+    const dirtyReason = bData.lastDirtyReason || '';
+
+    const dirtyCard = document.getElementById('dirtyFlagStatusCard');
+    if (dirtyCard) {
+      dirtyCard.innerHTML = `
+        <div class="card" style="border-left:4px solid ${isDirty ? '#f59e0b' : '#16a34a'}; background:${isDirty ? '#fffbeb' : '#f0fdf4'};">
+          <div style="font-weight:700; color:${isDirty ? '#92400e' : '#166534'}; margin-bottom:4px;">
+            ${isDirty ? '🟡 Unpublished Changes Waiting to Build' : '🟢 Site Matches Latest Published Data'}
+          </div>
+          <div style="font-size:0.88rem; color:#334155;">
+            <strong>Last Successful Deploy:</strong> ${escapePubHtml(lastDeployed)}<br>
+            ${isDirty && dirtyReason ? `<strong>Pending Change:</strong> ${escapePubHtml(dirtyReason)}${lastDirtyAt ? ' (' + escapePubHtml(lastDirtyAt) + ')' : ''}` : ''}
+          </div>
+        </div>
+      `;
+    }
+  } catch (err) {
+    console.warn('Could not read system/build_status:', err.message);
+  }
 
   try {
     const response = await fetch('https://api.github.com/repos/stevemacharia356-lgtm/directory-engine/actions/runs?per_page=1');
@@ -46,7 +95,7 @@ async function loadBuildStatus() {
       const statusText = run.status === 'completed' ? run.conclusion : run.status;
       const timestamp = new Date(run.created_at).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' });
 
-      document.getElementById('buildStatusContent').innerHTML = '<div style="display:flex; align-items:center; gap:1rem;"><div style="width:20px; height:20px; border-radius:50%; background:' + statusColor + ';"></div><div><strong>Status:</strong> ' + statusText + '<br><strong>Last build:</strong> ' + timestamp + '<br><a href="' + run.html_url + '" target="_blank">View logs on GitHub →</a></div></div>';
+      document.getElementById('buildStatusContent').innerHTML = '<div style="display:flex; align-items:center; gap:1rem;"><div style="width:20px; height:20px; border-radius:50%; background:' + statusColor + ';"></div><div><strong>GitHub Actions Status:</strong> ' + escapePubHtml(statusText) + '<br><strong>Last build:</strong> ' + escapePubHtml(timestamp) + '<br><a href="' + escapePubHtml(run.html_url) + '" target="_blank" rel="noopener noreferrer">View logs on GitHub →</a></div></div>';
 
       if (run.status === 'in_progress') {
         setTimeout(loadBuildStatus, 30000);
