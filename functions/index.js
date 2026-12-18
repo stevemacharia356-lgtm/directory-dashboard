@@ -37,6 +37,19 @@ function isAdmin(context) {
   ));
 }
 
+async function markBuildDirty(reason = 'data_changed') {
+  try {
+    const nowIso = new Date().toISOString();
+    await admin.firestore().collection('system').doc('build_status').set({
+      dirty: true,
+      lastDirtyAt: nowIso,
+      lastDirtyReason: String(reason || '').slice(0, 140)
+    }, { merge: true });
+  } catch (err) {
+    console.warn('[markBuildDirty] warning:', err.message);
+  }
+}
+
 async function verifyListingOwnership(context, listingId, directoryId, businessId = null) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
   if (isAdmin(context)) return true;
@@ -1072,7 +1085,6 @@ CONVERSATIONAL & FORMATTING RULES:
     return { answer: text.trim() };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
-
 // ============================================
 // 12. ADMIN: GET CLAIMS
 // ============================================
@@ -1092,46 +1104,113 @@ exports.adminGetClaims = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// 13. ADMIN: APPROVE CLAIM
+// 13. ADMIN: APPROVE CLAIM (DIRECTORIES + STANDALONE BUSINESSES + WORKER NOTIFY)
 // ============================================
 exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
-  const { claimId, directoryId, listingId, ownerUid } = data;
+  const { claimId, directoryId, listingId, ownerUid } = data || {};
   if (!claimId || !directoryId || !listingId || !ownerUid) {
     throw new functions.https.HttpsError('invalid-argument', 'Missing required fields.');
   }
 
   try {
-    const dirRef = admin.firestore().collection('directories').doc(directoryId);
-    const dirDoc = await dirRef.get();
-    if (!dirDoc.exists) throw new Error("Directory not found.");
-
-    const listings = dirDoc.data().listings || [];
     const now = new Date();
+    const nowIso = now.toISOString();
     const trialEnd = new Date(now.getTime() + (14 * 24 * 60 * 60 * 1000));
+    const resetIso = new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString();
 
-    const updatedListings = listings.map(l => {
-      if (l.id === listingId || l.slug === listingId) {
-        return {
-          ...l,
-          ownerUid: ownerUid,
-          verified: true,
-          trialStartedAt: now.toISOString(),
-          trialEndsAt: trialEnd.toISOString(),
-          actionsLocked: null,
-          aiUpdateCount: 0,
-          aiUpdateResetAt: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString()
+    const claimRef = admin.firestore().collection('claims').doc(claimId);
+    const claimSnap = await claimRef.get();
+    const claimOwnerEmail = claimSnap.exists ? (claimSnap.data().ownerEmail || '') : '';
+
+    let workerNotifyInfo = null;
+
+    if (directoryId === '__business__') {
+      const bizRef = admin.firestore().collection('businesses').doc(listingId);
+      const bizDoc = await bizRef.get();
+      if (!bizDoc.exists) throw new Error('Business page not found.');
+      const biz = bizDoc.data();
+
+      await bizRef.update({
+        ownerUid,
+        ownerEmail: biz.ownerEmail || claimOwnerEmail,
+        verified: true,
+        trialStartedAt: nowIso,
+        trialEndsAt: trialEnd.toISOString(),
+        actionsLocked: null,
+        aiUpdateCount: 0,
+        aiUpdateResetAt: resetIso,
+        trial3dNoticeSent: false,
+        expiredNoticeSent: false,
+        lastEditedAt: nowIso
+      });
+
+      if (biz.createdByWorkerUid) {
+        workerNotifyInfo = {
+          workerUid: biz.createdByWorkerUid,
+          targetType: 'business',
+          directoryId: '__business__',
+          targetId: listingId,
+          targetName: biz.name || 'Business'
         };
       }
-      return l;
+    } else {
+      const dirRef = admin.firestore().collection('directories').doc(directoryId);
+      const dirDoc = await dirRef.get();
+      if (!dirDoc.exists) throw new Error("Directory not found.");
+
+      const listings = dirDoc.data().listings || [];
+      let foundTarget = false;
+
+      const updatedListings = listings.map(l => {
+        if (l.id === listingId || l.slug === listingId) {
+          foundTarget = true;
+          if (l.createdByWorkerUid) {
+            workerNotifyInfo = {
+              workerUid: l.createdByWorkerUid,
+              targetType: 'listing',
+              directoryId,
+              targetId: l.id || l.slug,
+              targetName: l.name || 'Listing'
+            };
+          }
+          return {
+            ...l,
+            ownerUid: ownerUid,
+            ownerEmail: l.ownerEmail || claimOwnerEmail,
+            verified: true,
+            trialStartedAt: nowIso,
+            trialEndsAt: trialEnd.toISOString(),
+            actionsLocked: null,
+            aiUpdateCount: 0,
+            aiUpdateResetAt: resetIso,
+            trial3dNoticeSent: false,
+            expiredNoticeSent: false,
+            lastEditedAt: nowIso
+          };
+        }
+        return l;
+      });
+
+      if (!foundTarget) throw new Error('Listing not found in directory.');
+      await dirRef.update({ listings: updatedListings, lastEditedAt: nowIso });
+    }
+
+    await claimRef.update({
+      status: 'approved',
+      approvedAt: nowIso
     });
 
-    await dirRef.update({ listings: updatedListings });
-    await admin.firestore().collection('claims').doc(claimId).update({
-      status: 'approved',
-      approvedAt: now.toISOString()
-    });
+    await markBuildDirty(`Approved claim ${directoryId}/${listingId}`);
+
+    if (workerNotifyInfo) {
+      await lifecycleModule.helpers.createWorkerNotification({
+        ...workerNotifyInfo,
+        type: 'page_claimed',
+        message: `Great news! "${workerNotifyInfo.targetName}" was claimed by its business owner and started its 14-day trial.`
+      }).catch(() => {});
+    }
 
     return { success: true };
   } catch (error) {
@@ -1150,7 +1229,11 @@ exports.setAdminClaim = functions.https.onCall(async (data, context) => {
   }
 
   try {
-    await admin.auth().setCustomUserClaims(context.auth.uid, { admin: true });
+    const existingClaims = context.auth.token || {};
+    await admin.auth().setCustomUserClaims(context.auth.uid, {
+      ...(existingClaims.worker ? { worker: true } : {}),
+      admin: true
+    });
     return { success: true, message: "Custom claim set successfully." };
   } catch (error) {
     throw new functions.https.HttpsError('internal', error.message);
@@ -1547,7 +1630,7 @@ exports.adminGetPaymentRequests = functions.https.onCall(async (data, context) =
 });
 
 // ============================================
-// 19. ADMIN: APPROVE PAYMENT (DIRECTORIES + BUSINESSES)
+// 19. ADMIN: APPROVE PAYMENT (DIRECTORIES + BUSINESSES + WORKER NOTIFY)
 // ============================================
 exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1605,6 +1688,8 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
     updatedBiz.actionsUnlockedUntil = oneYearLater.toISOString();
     updatedBiz.lastPaymentApprovedAt = now.toISOString();
     updatedBiz.lastEditedAt = now.toISOString();
+    updatedBiz.renewal7dNoticeSent = false;
+    updatedBiz.expiredNoticeSent = false;
     updatedBiz.paymentHistory = [
       ...existingHistory,
       {
@@ -1624,6 +1709,20 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
       approvedAt: now.toISOString(),
       approvedBy: approver
     });
+
+    await markBuildDirty(`Approved payment for business ${targetBizId}`);
+
+    if (updatedBiz.createdByWorkerUid) {
+      await lifecycleModule.helpers.createWorkerNotification({
+        workerUid: updatedBiz.createdByWorkerUid,
+        type: 'page_paid',
+        targetType: 'business',
+        directoryId: '__business__',
+        targetId: targetBizId,
+        targetName: updatedBiz.name || reqData.listingName || 'Business',
+        message: `"${updatedBiz.name || 'Business'}" just paid and unlocked for 1 year!`
+      }).catch(() => {});
+    }
 
     return {
       success: true,
@@ -1672,6 +1771,8 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
   updatedListing.actionsUnlockedUntil = oneYearLater.toISOString();
   updatedListing.lastPaymentApprovedAt = now.toISOString();
   updatedListing.lastEditedAt = now.toISOString();
+  updatedListing.renewal7dNoticeSent = false;
+  updatedListing.expiredNoticeSent = false;
   updatedListing.paymentHistory = [
     ...existingHistory,
     {
@@ -1693,6 +1794,20 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
     approvedAt: now.toISOString(),
     approvedBy: approver
   });
+
+  await markBuildDirty(`Approved payment for listing ${reqData.directoryId}/${reqData.listingId}`);
+
+  if (updatedListing.createdByWorkerUid) {
+    await lifecycleModule.helpers.createWorkerNotification({
+      workerUid: updatedListing.createdByWorkerUid,
+      type: 'page_paid',
+      targetType: 'listing',
+      directoryId: reqData.directoryId,
+      targetId: updatedListing.id || updatedListing.slug,
+      targetName: updatedListing.name || reqData.listingName || 'Listing',
+      message: `"${updatedListing.name || 'Listing'}" just paid and unlocked for 1 year!`
+    }).catch(() => {});
+  }
 
   return {
     success: true,
@@ -2059,15 +2174,20 @@ exports.sanitizeOwnerStory = functions.runWith({ timeoutSeconds: 120 }).https.on
 });
 
 // ============================================
-// 26-27. INCREMENTAL HYBRID SEARCH INDEX SYNC TRIGGERS
+// 26-27. INCREMENTAL HYBRID SEARCH INDEX SYNC TRIGGERS + DIRTY BUILD FLAG
 // ============================================
 exports.onDirectoryWriteSyncIndex = functions.runWith({ timeoutSeconds: 120 }).firestore
   .document('directories/{dirId}')
   .onWrite(async (change, context) => {
     try {
+      const beforeData = change.before.exists ? change.before.data() : null;
       const afterData = change.after.exists ? change.after.data() : null;
       await hybridSearch.syncSingleDirectory(context.params.dirId, afterData);
       await hybridSearch.rebuildDirectoryOverview();
+
+      if (afterData?.status === 'published' || beforeData?.status === 'published') {
+        await markBuildDirty(`Directory ${context.params.dirId} changed`);
+      }
     } catch (err) {
       console.error('onDirectoryWriteSyncIndex error:', err);
     }
@@ -2077,16 +2197,21 @@ exports.onBusinessWriteSyncIndex = functions.runWith({ timeoutSeconds: 120 }).fi
   .document('businesses/{bizId}')
   .onWrite(async (change, context) => {
     try {
+      const beforeData = change.before.exists ? change.before.data() : null;
       const afterData = change.after.exists ? change.after.data() : null;
       await hybridSearch.syncSingleBusiness(context.params.bizId, afterData);
       await hybridSearch.rebuildDirectoryOverview();
+
+      if (afterData?.status === 'published' || beforeData?.status === 'published') {
+        await markBuildDirty(`Business ${context.params.bizId} changed`);
+      }
     } catch (err) {
       console.error('onBusinessWriteSyncIndex error:', err);
     }
   });
 
 // ============================================
-// BOOKING & SMS WALLET MODULE (Functions 28-41)
+// BOOKING & SMS WALLET MODULE (Functions 28-41 — Untouched)
 // ============================================
 Object.assign(exports, require('./booking-wallet')({
   functions,
@@ -2098,12 +2223,88 @@ Object.assign(exports, require('./booking-wallet')({
 }));
 
 // ============================================
-// SELF-CREATION & BRAIN MATCHER MODULE (Functions 42-46)
+// PHASE 1 INTELLIGENCE, WORKER APP & LIFECYCLE MODULES
 // ============================================
-Object.assign(exports, require('./self-creation')({
+let workerModule;
+
+const geoExports = require('./utils-geo').createGeoFunctions({ functions });
+
+const aiBundles = require('./ai-bundles')({
+  functions,
+  hybridSearch,
+  callAI,
+  isAdmin,
+  requireActiveWorker: (ctx) => workerModule.requireActiveWorker(ctx)
+});
+
+const lifecycleModule = require('./lifecycle')({
+  functions,
+  admin,
+  isAdmin,
+  isListingLocked,
+  applyOwnerUpdateAndAI,
+  syncBusinessMirrorFields,
+  generateDirectoryContentBundle: aiBundles.generateDirectoryContentBundle,
+  markBuildDirty
+});
+
+const nicheEngine = require('./niche-engine')({
+  functions,
+  admin,
+  callAI,
+  onWorkerCreatedNiche: (info) => lifecycleModule.helpers.createAdminNotification({
+    type: 'worker_created_niche',
+    title: `Worker Created Niche: ${info.nicheName}`,
+    message: `Slug "${info.nicheSlug}"${info.warnings && info.warnings.length ? ` (Warnings: ${info.warnings.join('; ')})` : ' validated cleanly'}.`,
+    targetType: 'niche',
+    targetId: info.nicheSlug,
+    targetName: info.nicheName,
+    actionTab: 'workers',
+    meta: info
+  })
+});
+
+const selfCreationModule = require('./self-creation')({
   functions,
   admin,
   callAI,
   isAdmin,
-  applyOwnerUpdateAndAI
-}));
+  applyOwnerUpdateAndAI,
+  nicheEngine,
+  aiBundles,
+  lifecycleHelpers: lifecycleModule.helpers,
+  markBuildDirty
+});
+
+workerModule = require('./worker')({
+  functions,
+  admin,
+  ADMIN_UID,
+  ADMIN_EMAIL,
+  IMAGES_BUCKET,
+  getImagesBucket,
+  isAdmin,
+  isListingLocked,
+  callAI,
+  nicheEngine,
+  aiBundles,
+  selfCreationInternal: selfCreationModule._internal,
+  lifecycleHelpers: lifecycleModule.helpers,
+  syncBusinessMirrorFields,
+  markBuildDirty
+});
+
+// Export Self-Creation Cloud Functions (Functions 42-46 — excluding _internal)
+Object.assign(exports, {
+  checkBusinessDuplicate: selfCreationModule.checkBusinessDuplicate,
+  submitNewBusinessListing: selfCreationModule.submitNewBusinessListing,
+  adminGetListingSubmissions: selfCreationModule.adminGetListingSubmissions,
+  adminApproveListingSubmission: selfCreationModule.adminApproveListingSubmission,
+  adminRejectListingSubmission: selfCreationModule.adminRejectListingSubmission
+});
+
+// Export Geo, AI Extractor, Lifecycle/Alerts & Worker Cloud Functions
+Object.assign(exports, geoExports);
+Object.assign(exports, { extractBusinessDetails: aiBundles.extractBusinessDetails });
+Object.assign(exports, lifecycleModule.exports);
+Object.assign(exports, workerModule.exports);

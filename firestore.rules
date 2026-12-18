@@ -160,5 +160,57 @@ service cloud.firestore {
     match /chatRateLimits/{ipHash} {
       allow read, write: if false;
     }
+
+    // =========================================================================
+    // WORKER APP, LIFECYCLE & ADMIN ALERTS (ALL WRITES SERVER-ONLY)
+    // =========================================================================
+
+    match /workers/{workerUid} {
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        request.auth.uid == workerUid
+      );
+      allow write: if false;
+    }
+
+    match /workerNotes/{noteId} {
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        request.auth.token.worker == true &&
+        resource.data.workerUid == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    match /workerNotifications/{notifId} {
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        request.auth.token.worker == true &&
+        resource.data.workerUid == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    match /ownerNotifications/{notifId} {
+      allow read: if isAdmin() || (
+        request.auth != null &&
+        resource.data.ownerUid == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    match /adminNotifications/{notifId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /adminConfig/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /workerRateLimits/{limitId} {
+      allow read, write: if false;
+    }
   }
 }

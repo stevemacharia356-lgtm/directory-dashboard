@@ -142,7 +142,11 @@ module.exports = function createSelfCreationModule({
   admin,
   callAI,
   isAdmin,
-  applyOwnerUpdateAndAI
+  applyOwnerUpdateAndAI,
+  nicheEngine = null,
+  aiBundles = null,
+  lifecycleHelpers = null,
+  markBuildDirty = null
 }) {
   const db = admin.firestore();
 
@@ -200,6 +204,8 @@ module.exports = function createSelfCreationModule({
             listingId: l.id || l.slug,
             listingSlug: l.slug || '',
             businessId: null,
+            claimDirectoryId: doc.id,
+            claimListingId: l.id || l.slug,
             name: l.name,
             location: d.locationDisplay || d.location || '',
             nicheDisplay: d.nicheDisplay || d.nicheSlug || '',
@@ -232,6 +238,8 @@ module.exports = function createSelfCreationModule({
           directoryId: null,
           listingId: null,
           businessId: doc.id,
+          claimDirectoryId: '__business__',
+          claimListingId: doc.id,
           name: b.name,
           location: b.locationDisplay || b.location || '',
           nicheDisplay: b.nicheDisplay || b.category || '',
@@ -347,7 +355,6 @@ module.exports = function createSelfCreationModule({
       const dirLocSlug = slugify(dirLoc);
       const locScore = computeLocationMatch(cleanLocSlug, dirLocSlug);
 
-      // Location must match or belong to same metro/alias group
       if (locScore <= 0) return;
 
       const dirNicheSlug = String(d.nicheSlug || slugify(d.nicheDisplay || d.niche || '')).trim();
@@ -404,6 +411,14 @@ module.exports = function createSelfCreationModule({
   // INTERNAL: AUTO-GENERATE NICHE FIELDS + LAYOUT + GALLERY CATEGORIES
   // =========================================================================
   async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
+    if (nicheEngine && typeof nicheEngine.ensureNicheSafe === 'function') {
+      const ensured = await nicheEngine.ensureNicheSafe({
+        nicheSlug,
+        nicheName: nicheDisplay
+      });
+      return ensured;
+    }
+
     const cleanSlug = slugify(nicheSlug || nicheDisplay);
     const displayName = String(nicheDisplay || toTitleCase(cleanSlug.replace(/-/g, ' '))).trim();
     if (!cleanSlug) return;
@@ -427,16 +442,18 @@ module.exports = function createSelfCreationModule({
         const match = text.match(/\[[\s\S]*\]/);
         if (match) {
           const parsed = JSON.parse(match[0]);
-          if (Array.isArray(parsed) && parsed.length > 0) fields = parsed.slice(0, 10);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            fields = parsed.slice(0, 10).map(f => ({ ...f, nicheSpecificKey: f.nicheSpecificKey || f.fieldName }));
+          }
         }
       } catch (err) {
         console.warn('Auto niche fields AI fallback:', err.message);
       }
       if (!fields) {
         fields = [
-          { fieldName: 'servicesOffered', label: 'Key Services / Offerings', inputType: 'text', required: false, options: [] },
-          { fieldName: 'paymentMethods', label: 'Accepted Payments', inputType: 'checkbox-group', required: false, options: ['M-Pesa', 'Cash', 'Bank Transfer', 'Card'] },
-          { fieldName: 'highlights', label: 'Highlights & Facilities', inputType: 'checkbox-group', required: false, options: ['Walk-ins Welcome', 'Appointments Available', 'Parking Available', 'Wi-Fi'] }
+          { fieldName: 'servicesOffered', nicheSpecificKey: 'servicesOffered', label: 'Key Services / Offerings', inputType: 'text', required: false, options: [] },
+          { fieldName: 'paymentMethods', nicheSpecificKey: 'paymentMethods', label: 'Accepted Payments', inputType: 'checkbox-group', required: false, options: ['M-Pesa', 'Cash', 'Bank Transfer', 'Card'] },
+          { fieldName: 'highlights', nicheSpecificKey: 'highlights', label: 'Highlights & Facilities', inputType: 'checkbox-group', required: false, options: ['Walk-ins Welcome', 'Appointments Available', 'Parking Available', 'Wi-Fi'] }
         ];
       }
       updates.fields = fields;
@@ -586,7 +603,6 @@ module.exports = function createSelfCreationModule({
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    // Check max pending submissions per owner
     const pendingSnap = await db.collection('listingSubmissions')
       .where('ownerUid', '==', uid)
       .where('status', '==', 'pending')
@@ -599,7 +615,6 @@ module.exports = function createSelfCreationModule({
       );
     }
 
-    // Per-owner rate limit (cooldown + 24h cap)
     if (!isAdmin(context)) {
       const limitRef = db.collection('submissionRateLimits').doc(uid);
       const rateCheck = await db.runTransaction(async (t) => {
@@ -713,7 +728,7 @@ module.exports = function createSelfCreationModule({
   });
 
   // =========================================================================
-  // 4. ADMIN: APPROVE SUBMISSION (EXISTING DIRECTORY OR STANDALONE PAGE)
+  // 4. ADMIN: APPROVE SUBMISSION (VALIDATED NICHE + 3-IN-1 BUNDLE + NOTIFICATIONS)
   // =========================================================================
   const adminApproveListingSubmission = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
     if (!isAdmin(context)) {
@@ -745,7 +760,6 @@ module.exports = function createSelfCreationModule({
       throw new functions.https.HttpsError('failed-precondition', `This submission is already ${sub.status}.`);
     }
 
-    // Check strict phone-duplicate guard unless Admin explicitly confirms override
     if (!allowDuplicatePhone) {
       const dupes = await findDuplicateMatches({
         name: sub.name,
@@ -769,6 +783,56 @@ module.exports = function createSelfCreationModule({
     const approver = (context.auth.token && context.auth.token.email) ? context.auth.token.email : context.auth.uid;
     const priceNum = Number(annualPriceKES) > 0 ? Math.round(Number(annualPriceKES)) : 5000;
 
+    const notifyOwnerFailure = async (targetType, targetId, errMsg) => {
+      if (lifecycleHelpers && sub.ownerUid) {
+        await lifecycleHelpers.createOwnerNotification({
+          ownerUid: sub.ownerUid,
+          type: 'page_creation_failed',
+          targetType,
+          targetId,
+          message: `We hit a temporary issue while preparing "${sub.name}". Our team has been alerted.`,
+          errorDetail: errMsg
+        }).catch(() => {});
+        await lifecycleHelpers.createAdminNotification({
+          type: 'creation_failed',
+          title: `Submission Approval AI Failed: ${sub.name}`,
+          message: errMsg,
+          targetType,
+          targetId,
+          targetName: sub.name,
+          actionTab: 'claims'
+        }).catch(() => {});
+      }
+    };
+
+    async function generateInitialContent(bizContext, nicheDisplay, locationDisplay) {
+      if (aiBundles && typeof aiBundles.generateListingContentBundle === 'function') {
+        const bundle = await aiBundles.generateListingContentBundle({
+          listingData: bizContext,
+          nicheDisplay,
+          locationDisplay
+        });
+        return {
+          summary: bundle.summary,
+          faqs: bundle.faqs,
+          blog: bundle.blog,
+          functionsRun: ['generateListingContentBundle']
+        };
+      }
+      const res = await applyOwnerUpdateAndAI(
+        { name: '', summary: '', directions: '', hours: '', nicheSpecific: {} },
+        bizContext,
+        { nicheDisplay, locationDisplay },
+        now
+      );
+      return {
+        summary: res.updatedListing.summary || bizContext.summary || '',
+        faqs: Array.isArray(res.updatedListing.faqs) ? res.updatedListing.faqs : [],
+        blog: res.updatedListing.blog || null,
+        functionsRun: res.functionsRun || []
+      };
+    }
+
     // -----------------------------------------------------------------------
     // OPTION A: ADD INTO EXISTING DIRECTORY
     // -----------------------------------------------------------------------
@@ -784,6 +848,13 @@ module.exports = function createSelfCreationModule({
       }
 
       const dirData = dirDoc.data();
+      try {
+        await ensureNicheFieldsExist(dirData.nicheSlug || sub.nicheSlug, dirData.nicheDisplay || sub.nicheDisplay);
+      } catch (valErr) {
+        await notifyOwnerFailure('listingSubmission', submissionId, valErr.message);
+        throw new functions.https.HttpsError('failed-precondition', valErr.message);
+      }
+
       const dirSlug = dirData.directory || dirDoc.id;
       const requestedSlug = slugify(customBusinessSlug || sub.name) || 'business';
       const urlCheck = await inspectUrlAvailability({ routeDirectory: dirSlug, businessSlug: requestedSlug });
@@ -801,7 +872,27 @@ module.exports = function createSelfCreationModule({
         return Number.isFinite(p) && p < 900 && p > max ? p : max;
       }, 0);
 
-      const baseListing = {
+      let aiOut;
+      try {
+        aiOut = await generateInitialContent(
+          {
+            name: sub.name,
+            summary: sub.summary,
+            directions: sub.directions,
+            hours: sub.hours,
+            phone: sub.phone,
+            phoneDisplay: sub.phoneDisplay,
+            whatsapp: sub.whatsapp
+          },
+          dirData.nicheDisplay || sub.nicheDisplay,
+          dirData.locationDisplay || sub.location
+        );
+      } catch (aiErr) {
+        await notifyOwnerFailure('listingSubmission', submissionId, aiErr.message);
+        throw new functions.https.HttpsError('internal', `AI generation failed: ${aiErr.message}`);
+      }
+
+      const finalListing = {
         id: listingId,
         slug: finalSlug,
         name: sub.name,
@@ -810,7 +901,7 @@ module.exports = function createSelfCreationModule({
         whatsapp: sub.whatsapp || '',
         email: '',
         website: '',
-        summary: sub.summary || '',
+        summary: aiOut.summary || sub.summary || '',
         directions: sub.directions || '',
         hours: sub.hours || '',
         socialLinks: { facebook: '', instagram: '', twitter: '' },
@@ -819,6 +910,8 @@ module.exports = function createSelfCreationModule({
         thumbnail: '',
         thumbnailAlt: '',
         thumbnailStatus: '',
+        faqs: aiOut.faqs,
+        blog: aiOut.blog,
         directoryPosition: maxPos + 1,
         annualPriceKES: priceNum,
         bookingsEnabled: false,
@@ -830,35 +923,11 @@ module.exports = function createSelfCreationModule({
         actionsLocked: null,
         aiUpdateCount: 0,
         aiUpdateResetAt: resetAt.toISOString(),
+        lastAiUpdateAt: nowIso,
         source: 'self_created',
         submissionId,
         createdAt: nowIso,
         lastEditedAt: nowIso
-      };
-
-      const aiResult = await applyOwnerUpdateAndAI(
-        { name: '', summary: '', directions: '', hours: '', nicheSpecific: {} },
-        {
-          name: baseListing.name,
-          summary: baseListing.summary,
-          directions: baseListing.directions,
-          hours: baseListing.hours,
-          phone: baseListing.phone,
-          phoneDisplay: baseListing.phoneDisplay,
-          whatsapp: baseListing.whatsapp
-        },
-        dirData,
-        now
-      );
-
-      const finalListing = {
-        ...baseListing,
-        summary: aiResult.updatedListing.summary || baseListing.summary,
-        faqs: Array.isArray(aiResult.updatedListing.faqs) ? aiResult.updatedListing.faqs : [],
-        blog: aiResult.updatedListing.blog || null,
-        aiUpdateCount: 0,
-        aiUpdateResetAt: resetAt.toISOString(),
-        lastAiUpdateAt: nowIso
       };
 
       listings.push(finalListing);
@@ -886,12 +955,16 @@ module.exports = function createSelfCreationModule({
         updatedAt: nowIso
       });
 
+      if (typeof markBuildDirty === 'function') {
+        await markBuildDirty(`Approved submission ${approvedTarget.url}`);
+      }
+
       return {
         success: true,
         mode: 'existing_directory',
         approvedTarget,
         urlConflictAutoSuffixed: urlCheck.hasExactConflict,
-        aiFunctionsRun: aiResult.functionsRun || []
+        aiFunctionsRun: aiOut.functionsRun
       };
     }
 
@@ -908,41 +981,49 @@ module.exports = function createSelfCreationModule({
       businessSlug: requestedSlug
     });
 
-    await ensureNicheFieldsExist(cleanNicheSlug, sub.nicheDisplay);
+    let resolvedNicheSlug = cleanNicheSlug;
+    let resolvedNicheDisplay = sub.nicheDisplay;
+    try {
+      const ensured = await ensureNicheFieldsExist(cleanNicheSlug, sub.nicheDisplay);
+      if (ensured && ensured.nicheSlug) {
+        resolvedNicheSlug = ensured.nicheSlug;
+        resolvedNicheDisplay = ensured.nicheName || resolvedNicheDisplay;
+      }
+    } catch (valErr) {
+      await notifyOwnerFailure('listingSubmission', submissionId, valErr.message);
+      throw new functions.https.HttpsError('failed-precondition', valErr.message);
+    }
 
-    const dirMetaContext = {
-      nicheDisplay: sub.nicheDisplay,
-      locationDisplay: sub.location
-    };
+    let aiOut;
+    try {
+      aiOut = await generateInitialContent(
+        {
+          name: sub.name,
+          summary: sub.summary,
+          directions: sub.directions,
+          hours: sub.hours,
+          phone: sub.phone,
+          phoneDisplay: sub.phoneDisplay,
+          whatsapp: sub.whatsapp
+        },
+        resolvedNicheDisplay,
+        sub.location
+      );
+    } catch (aiErr) {
+      await notifyOwnerFailure('listingSubmission', submissionId, aiErr.message);
+      throw new functions.https.HttpsError('internal', `AI generation failed: ${aiErr.message}`);
+    }
 
-    const aiResult = await applyOwnerUpdateAndAI(
-      { name: '', summary: '', directions: '', hours: '', nicheSpecific: {} },
-      {
-        name: sub.name,
-        summary: sub.summary,
-        directions: sub.directions,
-        hours: sub.hours,
-        phone: sub.phone,
-        phoneDisplay: sub.phoneDisplay,
-        whatsapp: sub.whatsapp
-      },
-      dirMetaContext,
-      now
-    );
-
-    const generatedSummary = aiResult.updatedListing.summary || sub.summary || '';
-    const generatedFaqs = Array.isArray(aiResult.updatedListing.faqs) ? aiResult.updatedListing.faqs : [];
-    const generatedBlog = aiResult.updatedListing.blog || null;
-
+    const generatedSummary = aiOut.summary || sub.summary || '';
     const bizDocData = {
       id: urlCheck.uniqueDocId,
       slug: urlCheck.uniqueSlug,
       routeType: 'niche_location',
       routeDirectory: urlCheck.routeDirectory,
       name: sub.name,
-      category: sub.nicheDisplay,
-      nicheSlug: cleanNicheSlug,
-      nicheDisplay: sub.nicheDisplay,
+      category: resolvedNicheDisplay,
+      nicheSlug: resolvedNicheSlug,
+      nicheDisplay: resolvedNicheDisplay,
       location: sub.location,
       locationDisplay: sub.location,
       locationSlug: cleanLocSlug,
@@ -968,8 +1049,8 @@ module.exports = function createSelfCreationModule({
       thumbnailStatus: '',
       heroImage: '',
       heroImageAlt: '',
-      faqs: generatedFaqs,
-      blog: generatedBlog,
+      faqs: aiOut.faqs,
+      blog: aiOut.blog,
       ownerStory: '',
       status: 'published',
       verified: true,
@@ -1009,12 +1090,16 @@ module.exports = function createSelfCreationModule({
       updatedAt: nowIso
     });
 
+    if (typeof markBuildDirty === 'function') {
+      await markBuildDirty(`Approved standalone submission ${approvedTarget.url}`);
+    }
+
     return {
       success: true,
       mode: 'standalone',
       approvedTarget,
       urlConflictAutoSuffixed: urlCheck.hasExactConflict,
-      aiFunctionsRun: aiResult.functionsRun || []
+      aiFunctionsRun: aiOut.functionsRun
     };
   });
 
@@ -1060,6 +1145,15 @@ module.exports = function createSelfCreationModule({
     submitNewBusinessListing,
     adminGetListingSubmissions,
     adminApproveListingSubmission,
-    adminRejectListingSubmission
+    adminRejectListingSubmission,
+    _internal: {
+      findDuplicateMatches,
+      inspectUrlAvailability,
+      runBrainMatcher,
+      normalizeKenyaPhone,
+      isHindiLocationName,
+      slugify,
+      toTitleCase
+    }
   };
 };
