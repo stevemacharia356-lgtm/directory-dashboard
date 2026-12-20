@@ -9,6 +9,7 @@ const WORKER_MAX_CREATES_PER_DAY = 25;
 const WORKER_MAX_NEW_NICHES_PER_DAY = 12;
 const WORKER_PUBLISH_COOLDOWN_MS = 15 * 60 * 1000;
 const MAX_WORKER_AI_REGENS_PER_PAGE = 3;
+const DEFAULT_ANNUAL_PRICE_KES = 2000;
 
 function slugify(str) {
   return String(str || '')
@@ -503,7 +504,7 @@ module.exports = function createWorkerModule({
           faqs: aiBundle.faqs,
           blog: aiBundle.blog,
           directoryPosition: maxPos + 1,
-          annualPriceKES: 5000,
+          annualPriceKES: DEFAULT_ANNUAL_PRICE_KES,
           bookingsEnabled: false,
           verified: false,
           ownerUid: null,
@@ -612,7 +613,7 @@ module.exports = function createWorkerModule({
       actionsLocked: null,
       aiUpdateCount: 0,
       workerAiUpdateCount: 0,
-      annualPriceKES: 5000,
+      annualPriceKES: DEFAULT_ANNUAL_PRICE_KES,
       directoryPosition: 100,
       createdByWorkerUid: uid,
       workerSource: 'worker_app',
@@ -825,7 +826,7 @@ module.exports = function createWorkerModule({
         faqs: firstListingBundle.faqs,
         blog: firstListingBundle.blog,
         directoryPosition: 1,
-        annualPriceKES: 5000,
+        annualPriceKES: DEFAULT_ANNUAL_PRICE_KES,
         bookingsEnabled: false,
         verified: false,
         ownerUid: null,

@@ -6,6 +6,7 @@ const SUBMISSION_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SUBMISSION_MAX_PER_WINDOW = 5;
 const MAX_PENDING_PER_OWNER = 3;
 const TRIAL_DAYS = 14;
+const DEFAULT_ANNUAL_PRICE_KES = 2000;
 
 const NICHE_SYNONYM_GROUPS = [
   ['guesthouse', 'guesthouses', 'guest house', 'lodging', 'lodge', 'lodges', 'inn', 'hostel', 'bnb'],
@@ -741,7 +742,7 @@ module.exports = function createSelfCreationModule({
       targetDirectoryId,
       customRouteDirectory,
       customBusinessSlug,
-      annualPriceKES = 5000,
+      annualPriceKES = DEFAULT_ANNUAL_PRICE_KES,
       allowDuplicatePhone = false
     } = data || {};
 
@@ -781,7 +782,7 @@ module.exports = function createSelfCreationModule({
     const trialEnd = new Date(now.getTime() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
     const resetAt = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const approver = (context.auth.token && context.auth.token.email) ? context.auth.token.email : context.auth.uid;
-    const priceNum = Number(annualPriceKES) > 0 ? Math.round(Number(annualPriceKES)) : 5000;
+    const priceNum = Number(annualPriceKES) > 0 ? Math.round(Number(annualPriceKES)) : DEFAULT_ANNUAL_PRICE_KES;
 
     const notifyOwnerFailure = async (targetType, targetId, errMsg) => {
       if (lifecycleHelpers && sub.ownerUid) {

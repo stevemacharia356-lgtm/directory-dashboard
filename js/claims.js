@@ -389,7 +389,7 @@ function drawSubmissionsFilter() {
             </div>
             <div>
               <label style="display:block; font-size:0.78rem; font-weight:600; color:#334155; margin-bottom:0.25rem;">Annual Subscription Price (KES)</label>
-              <input type="number" id="subPrice_${safeId}" value="5000" min="0" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:6px;">
+              <input type="number" id="subPrice_${safeId}" value="2000" min="0" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:6px;">
             </div>
           </div>
 
@@ -480,7 +480,7 @@ async function approveSubmissionExisting(subId, btn) {
   }
 
   const customBusinessSlug = slugEl ? slugifySubmissionPart(slugEl.value) : '';
-  const annualPriceKES = priceEl ? Number(priceEl.value) : 5000;
+  const annualPriceKES = priceEl ? Number(priceEl.value) : 2000;
   const allowDuplicatePhone = Boolean(dupeCb && dupeCb.checked);
 
   if (!confirm(`Approve and insert into directory "${targetDirectoryId}"? AI Summary, FAQs & Blog will be generated automatically.`)) {
@@ -524,7 +524,7 @@ async function approveSubmissionStandalone(subId, btn) {
 
   const customRouteDirectory = routeEl ? slugifySubmissionPart(routeEl.value) : '';
   const customBusinessSlug = slugEl ? slugifySubmissionPart(slugEl.value) : '';
-  const annualPriceKES = priceEl ? Number(priceEl.value) : 5000;
+  const annualPriceKES = priceEl ? Number(priceEl.value) : 2000;
   const allowDuplicatePhone = Boolean(dupeCb && dupeCb.checked);
 
   if (!customRouteDirectory || !customBusinessSlug) {
@@ -696,7 +696,7 @@ function drawClaimedListingsFilter() {
     const safeLid = escapeClaimsHtml(lid);
     const priceKES = (Number(l.annualPriceKES) >= 0 && l.annualPriceKES !== undefined && l.annualPriceKES !== null)
       ? Number(l.annualPriceKES)
-      : 5000;
+      : 2000;
     const posDisplay = l.directoryPosition || item.arrayPos;
     const hasDraft = !!(l.draft && typeof l.draft === 'object');
     const draftCountNum = hasDraft ? Number(l.draft.editCount || 1) : 0;
@@ -756,7 +756,7 @@ async function quickSetClaimedPrice(directoryId, listingId) {
       const snap = await bizRef.get();
       if (!snap.exists) return alert('Business not found.');
       const target = snap.data();
-      const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 5000;
+      const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 2000;
       const raw = prompt(`Set Annual Subscription Price (KES) for "${target.name}"\n(Used for Owner payments — never shown on public website):`, String(currentPrice));
       if (raw === null) return;
       const newPrice = parseInt(raw.trim(), 10);
@@ -777,7 +777,7 @@ async function quickSetClaimedPrice(directoryId, listingId) {
     const target = listings.find(l => l.id === listingId || l.slug === listingId);
     if (!target) return alert('Listing not found.');
 
-    const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 5000;
+    const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 2000;
     const raw = prompt(`Set Annual Subscription Price (KES) for "${target.name}"\n(Used for Owner payments — never shown on public website):`, String(currentPrice));
     if (raw === null) return;
 

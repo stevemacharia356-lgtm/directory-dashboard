@@ -3,6 +3,7 @@ const crypto = require('crypto');
 
 const DEFAULT_ADMIN_PHONE = '+254741986556';
 const DEFAULT_SMS_PRICE_KES = 1.00;
+const DEFAULT_ANNUAL_PRICE_KES = 2000;
 const STALE_BOOKING_DAYS = 14;
 
 const DEFAULT_ADMIN_SMS_EVENTS = [
@@ -334,7 +335,7 @@ module.exports = function createLifecycleModule({
       const p = snap.data() || {};
       await createAdminNotification({
         type: 'payment_submitted',
-        title: `Payment KES ${p.amountKES || 5000}: ${p.listingName || 'Business'}`,
+        title: `Payment KES ${p.amountKES || DEFAULT_ANNUAL_PRICE_KES}: ${p.listingName || 'Business'}`,
         message: `Ref ${p.mpesaReference || 'N/A'} from ${p.ownerEmail || 'owner'}.`,
         targetType: p.targetType || 'listing',
         directoryId: p.directoryId || null,
@@ -713,7 +714,7 @@ module.exports = function createLifecycleModule({
         delete updatedBiz.draft;
       }
 
-      const amountPaid = reqData.amountKES || (Number(updatedBiz.annualPriceKES) > 0 ? Number(updatedBiz.annualPriceKES) : 5000);
+      const amountPaid = reqData.amountKES || (Number(updatedBiz.annualPriceKES) > 0 ? Number(updatedBiz.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES);
       const history = Array.isArray(updatedBiz.paymentHistory) ? updatedBiz.paymentHistory : [];
 
       updatedBiz.actionsLocked = false;
@@ -766,7 +767,7 @@ module.exports = function createLifecycleModule({
         delete updatedListing.draft;
       }
 
-      const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : 5000);
+      const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES);
       const history = Array.isArray(updatedListing.paymentHistory) ? updatedListing.paymentHistory : [];
 
       updatedListing.actionsLocked = false;
@@ -971,7 +972,7 @@ module.exports = function createLifecycleModule({
         let mutated = false;
         const lockedNow = isListingLocked(item, now);
         const name = String(item.name || 'your business').slice(0, 40);
-        const priceKES = Number(item.annualPriceKES) > 0 ? Number(item.annualPriceKES) : 5000;
+        const priceKES = Number(item.annualPriceKES) > 0 ? Number(item.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES;
 
         // 1. Trial Day 11 (within 3 days of expiry)
         if (item.actionsLocked === null && item.trialEndsAt && !item.trial3dNoticeSent && !lockedNow) {

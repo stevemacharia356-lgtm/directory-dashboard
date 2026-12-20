@@ -183,7 +183,7 @@ async function showListingForm(directorySlug, listingId) {
   const standing = getAdminStandingSummary(existingListing);
   const annualPriceVal = (existingListing && existingListing.annualPriceKES !== undefined && existingListing.annualPriceKES !== null)
     ? existingListing.annualPriceKES
-    : 5000;
+    : 2000;
   const positionVal = (existingListing && existingListing.directoryPosition) ? existingListing.directoryPosition : '';
   const bookingsEnabledVal = existingListing?.bookingsEnabled === true;
 
@@ -782,7 +782,7 @@ async function saveListing(directorySlug, listingId) {
     const name = document.getElementById('listingName').value.trim();
     const verified = document.getElementById('listingVerified').value === 'true';
     const annualPriceRaw = parseInt(document.getElementById('listingAnnualPrice').value, 10);
-    const annualPriceKES = (!isNaN(annualPriceRaw) && annualPriceRaw >= 0) ? annualPriceRaw : 5000;
+    const annualPriceKES = (!isNaN(annualPriceRaw) && annualPriceRaw >= 0) ? annualPriceRaw : 2000;
     const positionRaw = parseInt(document.getElementById('listingPosition').value, 10);
     const directoryPosition = (!isNaN(positionRaw) && positionRaw > 0) ? positionRaw : null;
     const bookingsEnabled = document.getElementById('listingBookingsEnabled')?.value === 'true';

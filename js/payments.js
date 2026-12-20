@@ -52,7 +52,7 @@ async function whatsappPaymentOwner(btn) {
   const listingId = btn.dataset.listingId || '';
   const listingSlug = btn.dataset.slug || '';
   const listingName = btn.dataset.name || 'your business';
-  const amountKES = btn.dataset.amount || '5000';
+  const amountKES = btn.dataset.amount || '2000';
   const mpesaRef = btn.dataset.mpesa || '';
   const isApproved = btn.dataset.status === 'approved';
   const fallbackPhone = btn.dataset.phone || '';
@@ -95,7 +95,7 @@ function buildMpesaAutoMatcherHtml() {
           <div style="font-size:0.84rem; color:#15803d;">Paste one or more M-Pesa confirmation SMS messages below to match &amp; approve pending annual payments or SMS wallet top-ups automatically.</div>
         </div>
       </div>
-      <textarea id="mpesaSmsPasteBox" rows="3" placeholder="e.g. UA94K72P1Q Confirmed. Ksh5,000.00 received from JOHN DOE 254712345678 on 18/12/26..." style="width:100%; box-sizing:border-box; padding:0.6rem; border:1px solid #bbf7d0; border-radius:8px; font-size:0.88rem; margin-bottom:0.6rem;"></textarea>
+      <textarea id="mpesaSmsPasteBox" rows="3" placeholder="e.g. UA94K72P1Q Confirmed. Ksh2,000.00 received from JOHN DOE 254712345678 on 18/12/26..." style="width:100%; box-sizing:border-box; padding:0.6rem; border:1px solid #bbf7d0; border-radius:8px; font-size:0.88rem; margin-bottom:0.6rem;"></textarea>
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
         <button type="button" class="btn-secondary" id="btnMpesaPreview" style="width:auto;" onclick="runPaymentsMpesaMatcher(false)">🔍 Preview Matches</button>
         <button type="button" class="btn-success" id="btnMpesaApprove" style="width:auto;" onclick="runPaymentsMpesaMatcher(true)">⚡ Auto-Match &amp; Approve</button>
@@ -211,7 +211,7 @@ async function loadPaymentsList() {
       html += '<div class="payments-grid">';
       for (const req of pending) {
         const createdText = req.createdAt ? new Date(req.createdAt).toLocaleString('en-KE') : 'Unknown date';
-        const amountNum = Number(req.amountKES || 5000);
+        const amountNum = Number(req.amountKES || 2000);
         const amountText = amountNum.toLocaleString('en-KE');
         const safeReqId = escapePaymentHtml(req.id);
         const safeDirId = escapePaymentHtml(req.directoryId);
@@ -277,7 +277,7 @@ async function loadPaymentsList() {
         const isApproved = req.status === 'approved';
         const actionDate = (isApproved ? req.approvedAt : req.rejectedAt) || req.createdAt;
         const dateText = actionDate ? new Date(actionDate).toLocaleDateString('en-KE') : '-';
-        const amountNum = Number(req.amountKES || 5000);
+        const amountNum = Number(req.amountKES || 2000);
         const amountText = 'KES ' + amountNum.toLocaleString('en-KE');
         const reviewer = isApproved ? (req.approvedBy || '-') : (req.rejectedBy || '-');
         const statusBadge = isApproved

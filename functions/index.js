@@ -29,6 +29,7 @@ function getImagesBucket() {
 // ============================================
 const ADMIN_UID = "HeFAnMcMYmezlygWylwOSga7OEv1";
 const ADMIN_EMAIL = "stevemacharia356@gmail.com";
+const DEFAULT_ANNUAL_PRICE_KES = 2000;
 
 function isAdmin(context) {
   return Boolean(context.auth && (
@@ -1085,6 +1086,7 @@ CONVERSATIONAL & FORMATTING RULES:
     return { answer: text.trim() };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
+
 // ============================================
 // 12. ADMIN: GET CLAIMS
 // ============================================
@@ -1458,7 +1460,7 @@ exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
     if (!bizDoc.exists) throw new functions.https.HttpsError('not-found', 'Business listing not found.');
 
     const biz = bizDoc.data();
-    const amountKES = Number(biz.annualPriceKES) > 0 ? Number(biz.annualPriceKES) : 5000;
+    const amountKES = Number(biz.annualPriceKES) > 0 ? Number(biz.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES;
 
     const existingSnap = await admin.firestore()
       .collection('paymentRequests')
@@ -1536,7 +1538,7 @@ exports.submitPaymentRequest = functions.https.onCall(async (data, context) => {
   if (!listing) throw new functions.https.HttpsError('not-found', 'Listing not found.');
 
   const resolvedListingId = listing.id || listingId;
-  const amountKES = Number(listing.annualPriceKES) > 0 ? Number(listing.annualPriceKES) : 5000;
+  const amountKES = Number(listing.annualPriceKES) > 0 ? Number(listing.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES;
 
   const existingSnap = await admin.firestore()
     .collection('paymentRequests')
@@ -1681,7 +1683,7 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
       quotaExceeded = pipelineResult.quotaExceeded;
     }
 
-    const amountPaid = reqData.amountKES || (Number(updatedBiz.annualPriceKES) > 0 ? Number(updatedBiz.annualPriceKES) : 5000);
+    const amountPaid = reqData.amountKES || (Number(updatedBiz.annualPriceKES) > 0 ? Number(updatedBiz.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES);
     const existingHistory = Array.isArray(updatedBiz.paymentHistory) ? updatedBiz.paymentHistory : [];
 
     updatedBiz.actionsLocked = false;
@@ -1764,7 +1766,7 @@ exports.approvePayment = functions.runWith({ timeoutSeconds: 300 }).https.onCall
     quotaExceeded = pipelineResult.quotaExceeded;
   }
 
-  const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : 5000);
+  const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES);
   const existingHistory = Array.isArray(updatedListing.paymentHistory) ? updatedListing.paymentHistory : [];
 
   updatedListing.actionsLocked = false;
