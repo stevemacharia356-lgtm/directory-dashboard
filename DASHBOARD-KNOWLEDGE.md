@@ -1,16 +1,17 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V4.7 (PHASE 2 ADMIN UI COMPLETE)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V4.8 (PHASE 5A COMPLETE)
 
 PROJECT OVERVIEW
-Vanilla JS mobile-friendly Admin Dashboard and Firebase Cloud Functions backend for managing Kedirectory directory listings, standalone business pages, self-created business submissions, marketing-worker pages, ownership claims, annual subscriptions, customer bookings, SMS wallets, automated lifecycle/M-Pesa/Admin SMS alerts, and the Hybrid AI Search Brain. Connects to the same Firebase project (`directory-engine-7a41f`) as the Owner Dashboard (`owners.kedirectory.co.ke`), Worker App (`employee.kedirectory.co.ke`), and the Public Astro SSG Engine (`kedirectory.co.ke`).
+Vanilla JS mobile-friendly Admin Dashboard and Firebase Cloud Functions backend for managing Kedirectory directory listings, standalone business pages, self-created business submissions, marketing-worker pages, ownership claims, annual subscriptions, customer bookings, SMS wallets, automated lifecycle/M-Pesa/Admin SMS alerts, Hybrid AI Search Brain, and Ecosystem Analytics & Page Health. Connects to the same Firebase project (`directory-engine-7a41f`) as the Owner Dashboard (`owners.kedirectory.co.ke`), Worker App (`employee.kedirectory.co.ke`), and the Public Astro SSG Engine (`kedirectory.co.ke`).
 Admin Dashboard URL: `https://admin-dashboard-dc821.web.app`
 
 TECH STACK & RUNTIME
 - Frontend: Vanilla HTML/CSS/JS + Firebase JS SDK v10.12.0 (Auth, Firestore, Storage, Functions) on Firebase Hosting
-- Backend: Firebase Cloud Functions (Node.js 22 runtime, `firebase-functions ^4.9.0`, `firebase-admin ^12.7.0`, 77 exported functions across `functions/index.js`, `functions/hybrid-search.js`, `functions/booking-wallet.js`, `functions/self-creation.js`, `functions/utils-geo.js`, `functions/niche-engine.js`, `functions/ai-bundles.js`, `functions/lifecycle.js`, and `functions/worker.js`)
+- Backend: Firebase Cloud Functions (Node.js 22 runtime, `firebase-functions ^4.9.0`, `firebase-admin ^12.7.0`, 81 exported functions across `functions/index.js`, `functions/hybrid-search.js`, `functions/booking-wallet.js`, `functions/self-creation.js`, `functions/utils-geo.js`, `functions/niche-engine.js`, `functions/ai-bundles.js`, `functions/lifecycle.js`, `functions/worker.js`, and `functions/analytics.js`)
 - Image Processing: `sharp ^0.35.3` (auto-orient + resize + WebP conversion)
-- Databases & Storage: Cloud Firestore (4 Vector Indexes + 4 Composite Indexes), Primary Bucket (`directory-engine-7a41f.firebasestorage.app`), Secondary Image Bucket (`kedirectory-images.firebasestorage.app`)
+- Databases & Storage: Cloud Firestore (4 Vector Indexes + 5 Composite Indexes), Primary Bucket (`directory-engine-7a41f.firebasestorage.app`), Secondary Image Bucket (`kedirectory-images.firebasestorage.app`)
 
-ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 COMPLETE)
+ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 / MOBILE POLISH V4.8)
+- **Mobile & Responsive Header (`dashboard.html`, `css/styles.css`):** Two-row sticky header separating `.header-top` (back button, title, `#adminAlertBellBtn` with readable `#f1f5f9`/`#0f172a` contrast, and `.nav-logout-btn`) from `.dashboard-nav` (8 section pills that wrap cleanly on desktop and scroll horizontally with `scroll-snap-type` + `scrollIntoView` active centering on `<= 768px` with zero clipped text). `.tabs` / `.tab.active` uses `overflow-y: hidden` + `inset` underline to prevent sub-tab vertical scrollbars, and `html, body` uses `overflow-x: clip` to keep sticky headers working without horizontal page wobble.
 - **Header Notification Bell & Live Alerts Drawer (`dashboard.html`):** `#adminAlertBellBtn` + live unread badge `#adminAlertBadge` polling `adminListNotifications({ limit: 50 })` every 60s when visible. Slide-over `#adminAlertsDrawer` displays unread highlights, `SMS Sent` pills, 1-tap tab jump (`openAlertActionTab` normalizes `'wallet' → 'wallets'` and `'overview' → 'directories'`), 1-tap WhatsApp outreach (`openCustomWhatsApp`) when `ownerPhone` is present, external live link (`View ↗`), single/bulk mark-read (`adminMarkNotificationRead`), and an **⚙ SMS Settings** panel (`adminGetAlertSettings` / `adminSaveAlertSettings` — TalkSasa direct Admin SMS ON by default to `+254741986556`, configurable across all 10 `DEFAULT_ADMIN_SMS_EVENTS`, zero SMS wallet required).
 1. **Directories (`js/directories.js`, `js/listings.js`)** —
    - **Directory Hub Opportunities Panel:** Calls `adminGetDirectoryOpportunities({ minCount: 3 })` to detect 3+ standalone `niche_location` pages sharing `(nicheSlug, locationSlug)` and offers **`🚀 1-Click Promote Hub`** (`adminPromoteDirectoryOpportunity`) to create a published Directory Hub with 2-in-1 AI content.
@@ -27,7 +28,7 @@ ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 COMPLETE)
 7. **Workers (`js/workers.js`)** — Provision & manage marketing workers for `employee.kedirectory.co.ke`: stats strip (Total Workers, Active Workers, Pages Created, Pages Claimed, Worker Niches), **`+ Add Worker`** modal (`adminCreateWorker`) displaying one-time temporary password with Copy Credentials + 1-tap WhatsApp handoff, search/status filter (`All`/`Active`/`Deactivated`), **`Activate / Deactivate`** (`adminSetWorkerActive` with instant `revokeRefreshTokens`), **`Reset Password`**, **`View Pages`** modal (queries worker's directory listings via `workerUids` + standalone `businesses` via `createdByWorkerUid` with live URLs & claim status), **`💬 WhatsApp`**, and **Worker-Created Niches** sub-list displaying `validatorWarnings`.
 8. **Build Status (`js/publish.js`)** — Reads Firestore `system/build_status` (`dirty`, `lastDirtyAt`, `lastDirtyReason`, `lastDeployedAt`) to show Unpublished Changes vs Up-to-Date status alongside GitHub Actions Astro SSG run status and manual `triggerPublish` button.
 
-FIRESTORE DATA MODEL & COLLECTIONS (22 COLLECTIONS)
+FIRESTORE DATA MODEL & COLLECTIONS (24 COLLECTIONS)
 1. `directories/{directoryId}` — Directory page doc (`directory`, `nicheSlug`, `nicheDisplay`, `location`, `locationDisplay`, `locationDescription`, `county`, `subCounty`, `heroImage`, `heroImageAlt`, `heroImageStatus`, `status: 'published'|'draft'`, `categoryTag`, `globalFaqs`, `listings: Listing[]`, `workerUids: string[]`, `createdByWorkerUid`, `workerSource`, `promotedFromStandalone`, `createdAt`, `lastModified`, `lastEditedAt`).
 2. `businesses/{businessId}` — Standalone business page doc (`id`, `slug`, `routeType: 'niche_location'|undefined`, `routeDirectory`, `name`, `category`, `nicheSlug`, `nicheDisplay`, `tagline`, `summary`, `description`, `location`, `locationDisplay`, `locationSlug`, `county`, `phone`, `phoneDisplay`, `whatsapp`, `email`, `website`, `socialLinks`, `services`, `nicheSpecific`, `hours`, `openingHours`, `directions`, `coordinates`, `thumbnail`, `thumbnailAlt`, `thumbnailStatus`, `heroImage`, `heroImageAlt`, `gallery`, `faqs`, `blog`, `ownerStory`, `ownerStoryRaw`, `ownerStoryCleanedAt`, `status`, `ownerUid`, `ownerEmail`, `verified`, `bookingsEnabled`, `bookingItems`, `bookingPageIntro`, `bookingPaymentConfig`, `bookingRulesConfig`, `actionsLocked`, `actionsUnlockedUntil`, `trialStartedAt`, `trialEndsAt`, `aiUpdateCount`, `aiUpdateResetAt`, `workerAiUpdateCount`, `annualPriceKES`, `directoryPosition`, `paymentHistory`, `draft`, `source`, `submissionId`, `createdByWorkerUid`, `workerSource`, `trial3dNoticeSent`, `renewal7dNoticeSent`, `expiredNoticeSent`, `createdAt`, `lastEditedAt`).
 3. `nicheFields/{nicheSlug}` — Firestore-first niche blueprints (`nicheSlug`, `nicheName`, `fields` with `fieldName`, `nicheSpecificKey`, `label`, `inputType`, `required`, `options`, `layout: { directoryCard, listingPage }`, `galleryCategories`, `bookingFormFields`, `bookingCatalogTemplate`, `validatorWarnings`, `createdByWorkerUid`, `workerSource`, `createdAt`, `updatedAt`).
@@ -53,6 +54,21 @@ FIRESTORE DATA MODEL & COLLECTIONS (22 COLLECTIONS)
 20. `adminNotifications/{id}` — Automatic Admin event alerts (`type`: `'new_claim'|'new_submission'|'payment_submitted'|'wallet_topup_submitted'|'worker_created_page'|'worker_created_niche'|'directory_opportunity'|'creation_failed'|'broken_asset_detected'|'mpesa_auto_approved'`, `title`, `message`, `targetType`, `directoryId`, `targetId`, `targetName`, `ownerPhone`, `url`, `actionTab`, `meta`, `smsSent`, `smsStatus`, `read`, `createdAt`, `readAt`).
 21. `adminConfig/{docId}` — Private Admin configuration (`adminConfig/alerts`: `smsEnabled` default `true`, `adminPhone` default `+254741986556`, `smsEvents`, `updatedAt`; `adminConfig/opp_{key}`: directory opportunity deduplication markers).
 22. `workerRateLimits/{limitId}` — Server-only anti-spam worker rate-limit docs (`windowStartMs`, `count`, `newNichesCount`, `lastCreatedAtMs`, `lastDispatchAtMs`, `updatedAt`).
+23. `analyticsTotals/{entityKey}` — Pre-aggregated all-time traffic & lead counters (`dir__{dirId}__{listingId}`, `biz__{bizId}`, `hub__{dirId}`, `site__home`, `site__global`; fields: `entityKey`, `entityType`, `directoryId`, `listingId`, `businessId`, `slug`, `name`, `nicheSlug`, `nicheDisplay`, `locationSlug`, `locationDisplay`, `ownerUid`, `createdByWorkerUid`, `views`, `callClicks`, `whatsappClicks`, `mapClicks`, `websiteClicks`, `bookClicks`, `chatOpens`, `chatMessages`, `bookingsSubmitted`, `lastEventAt`, `updatedAt`). Server-only (`allow read, write: if false`).
+24. `analyticsDaily/{YYYY-MM-DD__{entityKey}}` — Daily EAT (`Africa/Nairobi`) pre-aggregated counters plus `${YYYY-MM-DD}__SITE` global daily rollup (`date`, `month`, `entityKey`, `entityType`, `directoryId`, `listingId`, `businessId`, `ownerUid`, `createdByWorkerUid`, `views`, `callClicks`, `whatsappClicks`, `mapClicks`, `websiteClicks`, `bookClicks`, `chatOpens`, `chatMessages`, `bookingsSubmitted`, `updatedAt`). Indexed by `(entityKey ASC, date ASC)`. Server-only (`allow read, write: if false`).
+
+ANALYTICS & PAGE HEALTH ENGINE (V4.8 — PHASE 5A)
+Module: `functions/analytics.js`
+- **Public Event Collector (`trackAnalyticsEvent`, `onRequest`):**
+  - CORS restricted to `kedirectory.co.ke` (plus local Astro dev ports), accepts `POST` JSON & `sendBeacon` string payloads, filters empty/bot User-Agents, validates `eventType` strictly against `{view, call, whatsapp, map, website, book_open, chat_open, chat_message, booking_submit}`.
+  - Uses a 5-minute in-memory published entity metadata cache (`directories` & `businesses`) to validate targets and resolve authoritative `ownerUid`/`createdByWorkerUid`/`name`/`niche`/`location` without trusting client-sent ownership fields.
+  - Deduplicates bursts per `sha256(ip|ua)` hash (`15m` for `view`, `2m` for click actions, `5s` for `chat_message`), then atomically commits `FieldValue.increment(1)` to `analyticsTotals/{entityKey}`, `analyticsTotals/site__global`, `analyticsDaily/${dateStr}__${entityKey}`, and `analyticsDaily/${dateStr}__SITE` in EAT (`Africa/Nairobi`).
+- **Deterministic Page Health Score (`computePageHealth`, 0–100):**
+  - Evaluates Phone (`+10`), WhatsApp (`+5`), Hours (`+5`), Cover Photo (`+12`), Gallery Photos (`+8` for `>=3` / `+4` for `1–2`), Google Maps Pin (`+10`), Written Directions (`+5`), Summary (`+8`), Niche-Specific Fields (`+7`), Owner Story E-E-A-T (`+5`), Website/Socials (`+5`), Active Standing (`+10`), and Online Bookings Setup (`+10` with items / `+5` enabled), returning `{ score, grade, tips[] }` with exact fix points & deep-link steps (adapted fairly for worker-editable fields in worker mode).
+- **Scoped Analytics Callables:**
+  - `adminGetAnalytics({ days })` (`isAdmin`): Computes System Health Score (`0–100` + actionable `checks[]` across Build Status, Broken Assets, AI Failures, Pending Queues, Locked Ratio, Visitor Tracking, and Pending Bookings), Inventory & Standing breakdown, Collected/Pending/Potential Annual Revenue & SMS Wallet totals, Bookings Funnel (`conversionRatePct`, `estimatedKES`), 7–90 day traffic trends, Top 10 Businesses/Directories/Towns/Niches, and Employee Leaderboard (`pagesCreated`, `claimedCount`, `claimRatePct`, `paidCount`, `paidRatePct`, `views`, `leads`).
+  - `ownerGetAnalytics({ days })` (`context.auth`): Queries owned directory listings & `businesses` by `ownerUid`/`coOwnerUids` and fetches historical `analyticsTotals` + `analyticsDaily` by `entityKey` (preserving pre-claim traffic), returning overview KPIs, bookings funnel, SMS wallet health, daily chart series, and per-business Page Health Scores + missing fix tips.
+  - `workerGetAnalytics({ days })` (`requireActiveWorker`): Returns personal work health (`totalCreated`, `liveOnSite`, `pendingBuild`, `claimRatePct`, `paidRatePct`, `avgQualityScore`, `createdToday`, `createdLast7d`, `createdLast30d`, `dailyCap: 25`), daily traffic chart, and per-page quality tips + views/leads (zero sensitive owner email or financial leaks).
 
 SELF-CREATION, BRAIN MATCHER & UNIFIED PIPELINE (V4.5 / V4.7)
 - **Live Duplicate Detector (`checkBusinessDuplicate`):** Checks `directories`, `businesses`, and pending `listingSubmissions` by normalized Kenyan phone (last 9 digits) and name + town match. Returns `claimDirectoryId` (`'__business__'` for standalone `businesses` docs or `directoryId` for listings) and `claimListingId` so owners/workers are prompted to claim or open the existing listing instead of duplicating.
@@ -111,16 +127,16 @@ LOCATION CLARITY RULE (V3.3 / V4.5)
 Every text-generating prompt and index normalizer enforces: "If the location name is 'Hindi', it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English (or the visitor's Swahili/Sheng tone), never in the Hindi language."
 
 HYBRID AI BRAIN & PRE-COMPUTED SEARCH INDEX (V4.2 / V4.4)
-Module: `functions/hybrid-search.js` + `firestore.indexes.json` (4 deployed 768-dim `flat` COSINE vector indexes on `searchIndex`: `embedding`, `locationSlug + embedding`, `nicheSlug + embedding`, `locationSlug + nicheSlug + embedding`, plus 4 composite indexes for `workerNotes`, `workerNotifications`, and `ownerNotifications`).
+Module: `functions/hybrid-search.js` + `firestore.indexes.json` (4 deployed 768-dim `flat` COSINE vector indexes on `searchIndex`: `embedding`, `locationSlug + embedding`, `nicheSlug + embedding`, `locationSlug + nicheSlug + embedding`, plus 5 composite indexes for `workerNotes`, `workerNotifications`, `ownerNotifications`, and `analyticsDaily`).
 - Incremental Sync: `onDirectoryWriteSyncIndex` and `onBusinessWriteSyncIndex` triggers update `searchIndex`, `system/directory_overview`, and mark `system/build_status.dirty = true` whenever published docs change; `rebuildSemanticIndex` performs full re-sync and deletes stale docs.
 - `buildBusinessIndexPayload` supports both legacy `/business/{slug}/` and `routeType: 'niche_location'` (`/{routeDirectory}/{slug}/`) URLs.
 - SHA-256 `embeddingHash` skips re-embedding unchanged listings. Zero-Read Intent Gate + Query Rewriter + Dual Hybrid Retrieval + RRF Fusion pass top 7 `factSheet`s to `chat_reply`.
 
-SECURITY & HARDENING ARCHITECTURE (V3.6 / V4.5)
+SECURITY & HARDENING ARCHITECTURE (V3.6 / V4.5 / V4.8)
 Identity & Admin Authority:
 - Fixed Master Admin UID: `HeFAnMcMYmezlygWylwOSga7OEv1` | Email: `stevemacharia356@gmail.com`
 - `isAdmin()` checks custom claim `admin == true` with UID fallback in `firestore.rules`, `storage.rules`, and `functions/index.js`.
-Firestore Rules (`firestore.rules`):
+Firestore Rules (`firestore.rules` — 24 collections):
 - `directories/{directoryId}` & `businesses/{businessId}` & `nicheFields/{nicheSlug}` & `system/{documentId}`: `allow read: if true; allow write: if isAdmin();` — zero direct user/worker writes.
 - `claims/{claimId}`: `create` requires `request.auth != null`, exact 7-key allowlist (`directoryId`, `listingId`, `listingName`, `ownerUid`, `ownerEmail`, `status`, `createdAt`), `ownerUid == request.auth.uid`, `status == 'pending'`, email match, string size caps (`directoryId` <= 120 chars supports `'__business__'`).
 - `listingSubmissions`, `paymentRequests`, `walletTopUpRequests`: `create: if false`; `read` by `isAdmin()` or owning `ownerUid`; `update, delete: if isAdmin()`.
@@ -130,12 +146,14 @@ Firestore Rules (`firestore.rules`):
 - `workerNotes/{noteId}`, `workerNotifications/{notifId}`: `read` by `isAdmin()` or (`token.worker == true && resource.data.workerUid == uid`); `write: if false`.
 - `ownerNotifications/{notifId}`: `read` by `isAdmin()` or `resource.data.ownerUid == uid`; `write: if false`.
 - `adminNotifications/{notifId}`, `adminConfig/{docId}`: `read` by `isAdmin()`; `write: if false`.
-- `searchIndex`, `bookingRateLimits`, `submissionRateLimits`, `chatRateLimits`, `workerRateLimits`: server-only (`write: if false` / `read, write: if false`).
+- `searchIndex`, `bookingRateLimits`, `submissionRateLimits`, `chatRateLimits`, `workerRateLimits`, `analyticsTotals`, `analyticsDaily`: server-only (`write: if false` / `read, write: if false`).
 Storage Rules (`storage.rules`):
 - `allow read: if true; allow write: if isAdmin();` (owners and workers upload exclusively via Cloud Functions to `kedirectory-images` with 8 MB cap and `sharp` WebP re-encoding).
 Cloud Functions Security:
-- `isAdmin(context)` strictly enforced on all Admin callables (`adminCreateWorker`, `adminListWorkers`, `adminSetWorkerActive`, `adminListNotifications`, `adminMarkNotificationRead`, `adminGetAlertSettings`, `adminSaveAlertSettings`, `adminGetDirectoryOpportunities`, `adminPromoteDirectoryOpportunity`, `reconcileMpesaMessages`, plus all existing Admin callables).
-- `requireActiveWorker(context)` enforced on all Worker callables (`workerResolveNiche`, `workerUploadPhoto`, `workerCreateBusinessPage`, `workerCreateDirectory`, `workerUpdatePage`, `workerGetMyPipeline`, `workerTriggerPublish`, `workerAddNote`, `workerListNotes`, `workerListNotifications`, `workerMarkNotificationRead`).
+- `isAdmin(context)` strictly enforced on all Admin callables (`adminCreateWorker`, `adminListWorkers`, `adminSetWorkerActive`, `adminListNotifications`, `adminMarkNotificationRead`, `adminGetAlertSettings`, `adminSaveAlertSettings`, `adminGetDirectoryOpportunities`, `adminPromoteDirectoryOpportunity`, `reconcileMpesaMessages`, `adminGetAnalytics`, plus all existing Admin callables).
+- `context.auth` + strict `ownerUid`/`coOwnerUids` scoping enforced on `ownerGetAnalytics`.
+- `requireActiveWorker(context)` enforced on all Worker callables (`workerResolveNiche`, `workerUploadPhoto`, `workerCreateBusinessPage`, `workerCreateDirectory`, `workerUpdatePage`, `workerGetMyPipeline`, `workerTriggerPublish`, `workerAddNote`, `workerListNotes`, `workerListNotifications`, `workerMarkNotificationRead`, `workerGetAnalytics`).
+- `trackAnalyticsEvent` enforces CORS origin allowlist, bot UA filtering, strict event allowlist, published entity verification via server cache, and IP+UA dedup windows.
 - `extractBusinessDetails` (`isAdmin` or `requireActiveWorker`) enforces SSRF DNS-IP validation, 3-hop redirect limits, 1.5 MB download cap, and 30/hr rate limit.
 - `resolveMapLink` (`context.auth`, 30/10m) restricts fetches strictly to Google Maps domains.
 - `textbeeMpesaWebhook` verifies `MPESA_WEBHOOK_SECRET` with `crypto.timingSafeEqual`.
@@ -143,7 +161,7 @@ Cloud Functions Security:
 
 STANDING, TRIAL, PAYMENT & DRAFT SYSTEM (V3.6 — Phase A / V4.5 / V4.7)
 Canonical Lock Rule (`isListingLocked(listing, now)`): Unclaimed (`verified !== true`) → `false`; `actionsLocked === true` → `true`; `actionsLocked === false` → unlocked unless `actionsUnlockedUntil` expired; `actionsLocked == null` → 14-day `trialEndsAt` decides.
-Default Annual Subscription Price (`DEFAULT_ANNUAL_PRICE_KES = 2000`): Across `functions/index.js` (`submitPaymentRequest`, `approvePayment`), `functions/self-creation.js` (`adminApproveListingSubmission`), `functions/worker.js` (`workerCreateBusinessPage`, `workerCreateDirectory`), `functions/lifecycle.js` (`onPaymentRequestCreatedNotifyAdmin`, `approveMatchedAnnualPayment`, `runDailyLifecycleChecks`), and Admin UI (`js/listings.js`, `js/claims.js`, `js/payments.js`), pages default to **KES 2,000 / year** after the 14-day free trial unless Admin sets a custom `annualPriceKES`.
+Default Annual Subscription Price (`DEFAULT_ANNUAL_PRICE_KES = 2000`): Across `functions/index.js` (`submitPaymentRequest`, `approvePayment`), `functions/self-creation.js` (`adminApproveListingSubmission`), `functions/worker.js` (`workerCreateBusinessPage`, `workerCreateDirectory`), `functions/lifecycle.js` (`onPaymentRequestCreatedNotifyAdmin`, `approveMatchedAnnualPayment`, `runDailyLifecycleChecks`), `functions/analytics.js`, and Admin UI (`js/listings.js`, `js/claims.js`, `js/payments.js`), pages default to **KES 2,000 / year** after the 14-day free trial unless Admin sets a custom `annualPriceKES`.
 Draft Mode (`runOwnerUpdatePipeline`): Saves edits into `draft` when locked (keeping `thumbnail`/`thumbnailAlt` live). `approvePayment` / `adminHandleDraft('approve')` apply draft via `applyOwnerUpdateAndAI`, and `approvePayment` unlocks +1 year, clears warning flags, and notifies recruiting worker (`page_paid`).
 
 GALLERY & SECOND FIREBASE PROJECT (V3.7 — Phase B / V4.5)
@@ -157,7 +175,7 @@ OWNER STORY — E-E-A-T AUTOMATIC AI CHAIN (V3.8 — Phase C)
 BOOKING & SMS WALLET SYSTEM (V4.1 — Phase E+, `functions/booking-wallet.js` 100% untouched)
 Visual Catalog (`bookingItems` max 50, 0–3 photos/item), Direct Payments (`bookingPaymentConfig`), Booking Rules (`bookingRulesConfig`), 30-day HMAC-verified `checkBookingStatus`, anti-abuse `getBookingChallenge` + `submitBooking`, Shared Owner SMS Wallet (`wallets/{ownerUid}` + `walletTransactions`), and Multi-Provider SMS (`TalkSasa` active, `TextBee` & `Africa's Talking` backups).
 
-COMPLETE CLOUD FUNCTIONS INVENTORY (77 DEPLOYED)
+COMPLETE CLOUD FUNCTIONS INVENTORY (81 DEPLOYED)
 Core & AI (`functions/index.js` — 25 functions + 2 triggers):
 1. `processImage` (Storage `onFinalize`) — Legacy `-raw.` thumbnail/hero WebP processor.
 2. `triggerPublish` (`onCall`, Admin) — Dispatches GitHub Actions `manual-deploy`.
@@ -239,6 +257,11 @@ Geo, AI Extraction, Lifecycle, Alerts & Worker App (`utils-geo.js`, `ai-bundles.
 75. `adminCreateWorker` (`onCall`, Admin) — Creates/updates worker Auth account (merges claims, blocks Master Admin), writes `workers/{uid}`, returns one-time temp password for WhatsApp handoff.
 76. `adminListWorkers` (`onCall`, Admin) — Lists all workers with pages created/claimed stats + worker-created `nicheFields` list.
 77. `adminSetWorkerActive` (`onCall`, Admin) — Activates/deactivates worker (`workers/{uid}.active`, claim merge/strip, `revokeRefreshTokens`).
+Analytics & Page Health (`functions/analytics.js` — 4 functions):
+78. `trackAnalyticsEvent` (`onRequest`, Public CORS + Bot-filtered + Deduped) — Records visitor views and Call/WhatsApp/Map/Website/Book/Chat/Booking events into `analyticsTotals` & `analyticsDaily`.
+79. `adminGetAnalytics` (`onCall`, Admin, 120s, 512MB) — Returns System Health Score, Inventory, Revenue, Queues, Bookings Funnel, 7–90d Traffic Trends, Top Businesses/Directories/Towns/Niches, and Employee Leaderboard.
+80. `ownerGetAnalytics` (`onCall`, Authenticated Owner, 120s) — Returns Owner overview KPIs, bookings & wallet health, daily trend series, and per-business 0–100 Page Health Score + fix tips.
+81. `workerGetAnalytics` (`onCall`, Active Worker, 120s) — Returns Employee work health, conversion rates, E-E-A-T quality scores, weekly pace, daily traffic series, and per-page views/leads.
 
 RUNTIME CONFIG & SECRETS (`functions.config()` / ENV)
 - AI Keys: `deepseek.key`, `gemini.key` (active now); optional `groq.key`, `openai.key`, `mistral.key`, `OPENROUTER_API_KEY`/`openrouter.key`, `ANTHROPIC_API_KEY`/`anthropic.key`
@@ -251,8 +274,8 @@ RUNTIME CONFIG & SECRETS (`functions.config()` / ENV)
 FOLDER STRUCTURE
 directory-dashboard/
 ├── index.html — Admin login page
-├── dashboard.html — Main dashboard (8 nav tabs + Header Notification Bell + Live Alerts Drawer + SMS Alert Settings)
-├── css/styles.css — Dashboard styles
+├── dashboard.html — Main dashboard (2-row responsive header, 8 nav tabs + Header Notification Bell + Live Alerts Drawer + SMS Alert Settings)
+├── css/styles.css — Responsive dashboard styles (desktop & horizontally scrollable mobile pill nav, overflow-x: clip, clean sub-tabs)
 ├── js/ — `firebase-config.js`, `auth.js`, `utils.js` (Google Maps Link extractor, ~200 Kenya town→county lookup, 1-tap WhatsApp outreach, Smart Auto-Fill modal, 8-tab navigation helpers), `form-engine.js`, `image-upload.js`, `directories.js`, `listings.js` (default `annualPriceKES: 2000`), `business.js`, `publish.js`, `claims.js` (default `annualPriceKES: 2000`), `payments.js` (`2000` fallback & placeholder), `bookings.js`, `wallet.js`, `workers.js`
 ├── functions/index.js — 25 Core Cloud Functions + 2 Hybrid Search triggers + wires all modules (`DEFAULT_ANNUAL_PRICE_KES = 2000`)
 ├── functions/hybrid-search.js — Pre-computed Hybrid Search Index, 5-provider AI task router, Query Rewriter, Zero-Read Intent Gate & RRF Fusion
@@ -263,12 +286,13 @@ directory-dashboard/
 ├── functions/ai-bundles.js — 3-in-1 & 2-in-1 AI bundles, `extractBusinessDetails` URL/text auto-filler, 6-provider extensible wrapper
 ├── functions/lifecycle.js — `adminNotifications` + SMS, `ownerNotifications`, Directory Hub Opportunity detector, M-Pesa SMS auto-reconciler, `runDailyLifecycleChecks` (`DEFAULT_ANNUAL_PRICE_KES = 2000`)
 ├── functions/worker.js — 14 Worker App & Admin Worker Provisioning Cloud Functions (`DEFAULT_ANNUAL_PRICE_KES = 2000`)
+├── functions/analytics.js — 4 Analytics & Page Health Cloud Functions (`trackAnalyticsEvent`, `adminGetAnalytics`, `ownerGetAnalytics`, `workerGetAnalytics`)
 ├── functions/serviceAccountImages.json — Private key for `kedirectory-images` (gitignored!)
 ├── firebase.json — Hosting (with HTTP security headers) + Firestore (`rules` + `indexes`) + Storage rules config
-├── firestore.rules — Hardened security rules (22 collections)
-├── firestore.indexes.json — 4 Firestore Vector Indexes (`768` dims, `flat`) on `searchIndex` + 4 Composite Indexes
+├── firestore.rules — Hardened security rules (24 collections)
+├── firestore.indexes.json — 4 Firestore Vector Indexes (`768` dims, `flat`) on `searchIndex` + 5 Composite Indexes
 ├── storage.rules — Admin-only write Storage rules
-└── DASHBOARD-KNOWLEDGE.md — This file (V4.7)
+└── DASHBOARD-KNOWLEDGE.md — This file (V4.8)
 
 OPERATIONAL NOTES
 - Deploy timeout on flaky/IPv6 networks: run `set NODE_OPTIONS=--dns-result-order=ipv4first` before deploying.
