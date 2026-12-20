@@ -212,5 +212,17 @@ service cloud.firestore {
     match /workerRateLimits/{limitId} {
       allow read, write: if false;
     }
+
+    // =========================================================================
+    // ANALYTICS & PAGE HEALTH (100% SERVER-ONLY VIA CLOUD FUNCTIONS)
+    // =========================================================================
+
+    match /analyticsTotals/{docId} {
+      allow read, write: if false;
+    }
+
+    match /analyticsDaily/{docId} {
+      allow read, write: if false;
+    }
   }
 }

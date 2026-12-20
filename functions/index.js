@@ -1442,7 +1442,6 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
         : `Data saved. No AI-triggering fields changed.`
   };
 });
-
 // ============================================
 // 17. OWNER: SUBMIT PAYMENT REQUEST (DIRECTORIES + BUSINESSES)
 // ============================================
@@ -2296,6 +2295,14 @@ workerModule = require('./worker')({
   markBuildDirty
 });
 
+const analyticsModule = require('./analytics')({
+  functions,
+  admin,
+  isAdmin,
+  isListingLocked,
+  requireActiveWorker: (ctx) => workerModule.requireActiveWorker(ctx)
+});
+
 // Export Self-Creation Cloud Functions (Functions 42-46 — excluding _internal)
 Object.assign(exports, {
   checkBusinessDuplicate: selfCreationModule.checkBusinessDuplicate,
@@ -2305,8 +2312,9 @@ Object.assign(exports, {
   adminRejectListingSubmission: selfCreationModule.adminRejectListingSubmission
 });
 
-// Export Geo, AI Extractor, Lifecycle/Alerts & Worker Cloud Functions
+// Export Geo, AI Extractor, Lifecycle/Alerts, Worker & Analytics Cloud Functions
 Object.assign(exports, geoExports);
 Object.assign(exports, { extractBusinessDetails: aiBundles.extractBusinessDetails });
 Object.assign(exports, lifecycleModule.exports);
 Object.assign(exports, workerModule.exports);
+Object.assign(exports, analyticsModule);
