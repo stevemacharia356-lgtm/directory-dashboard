@@ -297,7 +297,8 @@ const ALLOWED_GOOGLE_MAP_HOSTS = new Set([
   'google.com',
   'maps.google.co.ke',
   'www.google.co.ke',
-  'share.google'
+  'share.google',
+  'consent.google.com'
 ]);
 
 const KENYA_BOUNDS = {
@@ -306,7 +307,6 @@ const KENYA_BOUNDS = {
   minLng: 33.5,
   maxLng: 42.2
 };
-
 function isHindiLocation(locationText) {
   return /\bhindi\b/i.test(String(locationText || ''));
 }
@@ -345,67 +345,134 @@ function isWithinKenyaBounds(lat, lng) {
   );
 }
 
-function parseGoogleMapsUrl(rawUrl) {
-  const urlStr = String(rawUrl || '').trim();
-  if (!urlStr) return null;
+// Guard against Google's default US server (Iowa us-central1) viewport center in HTML fallbacks
+function isUsServerCenterFallback(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 40.5 && lat <= 42.6 &&
+    lng >= -94.5 && lng <= -92.0
+  );
+}
 
-  let lat = null;
-  let lng = null;
+function isValidCoordPair(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) return false;
+  return true;
+}
 
-  // Priority 1: Exact pin (!3dLAT!4dLNG)
-  const pinMatch = urlStr.match(/!3d(-?\d{1,3}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
-  if (pinMatch) {
-    lat = Number(pinMatch[1]);
-    lng = Number(pinMatch[2]);
+function safeDecode(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch (e) {
+    return str;
   }
+}
 
-  // Priority 2: Viewport center (@LAT,LNG)
-  if (lat === null || lng === null) {
-    const atMatch = urlStr.match(/@(-?\d{1,3}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
-    if (atMatch) {
-      lat = Number(atMatch[1]);
-      lng = Number(atMatch[2]);
-    }
-  }
-
-  // Priority 3: Query params (?q=LAT,LNG / ll=LAT,LNG / center=LAT,LNG)
-  if (lat === null || lng === null) {
-    const qMatch = urlStr.match(/[?&](?:q|ll|query|center|destination)=(-?\d{1,3}(?:\.\d+)?)(?:,|%2C|\s+)(-?\d{1,3}(?:\.\d+)?)/i);
-    if (qMatch) {
-      lat = Number(qMatch[1]);
-      lng = Number(qMatch[2]);
-    }
-  }
-
-  // Priority 4: /search/LAT,LNG
-  if (lat === null || lng === null) {
-    const searchMatch = urlStr.match(/\/search\/(-?\d{1,3}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
-    if (searchMatch) {
-      lat = Number(searchMatch[1]);
-      lng = Number(searchMatch[2]);
-    }
-  }
-
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-    return null;
-  }
-
-  // Try extracting business name from /place/Business+Name/@...
-  let suggestedName = '';
-  const placeMatch = urlStr.match(/\/maps\/place\/([^/@?]+)/i);
+function extractPlaceName(urlStr) {
+  const placeMatch = String(urlStr || '').match(/\/maps\/place\/([^/@?]+)/i);
   if (placeMatch && placeMatch[1]) {
     try {
       const decoded = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
       if (decoded && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(decoded)) {
-        suggestedName = decoded.slice(0, 120);
+        return decoded.slice(0, 120);
       }
     } catch (e) {}
+  }
+  return '';
+}
+
+function parseGoogleMapsUrl(rawUrl, depth = 0) {
+  const urlStr = String(rawUrl || '').trim();
+  if (!urlStr || depth > 2) return null;
+
+  // Unwrap consent.google.com?continue=... or google.com/url?q=...
+  try {
+    const parsedObj = new URL(urlStr);
+    const wrapped = parsedObj.searchParams.get('continue') || parsedObj.searchParams.get('url');
+    if (wrapped && /google\./i.test(wrapped)) {
+      const fromWrapped = parseGoogleMapsUrl(wrapped, depth + 1);
+      if (fromWrapped) return fromWrapped;
+    }
+  } catch (e) {}
+
+  const candidates = [urlStr, safeDecode(urlStr)];
+  let lat = null;
+  let lng = null;
+
+  for (const s of candidates) {
+    if (lat !== null && lng !== null) break;
+
+    // Priority 1: Exact pin (!3dLAT!4dLNG)
+    const pinMatch = s.match(/!3d(-?\d{1,3}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
+    if (pinMatch) {
+      const pLat = Number(pinMatch[1]);
+      const pLng = Number(pinMatch[2]);
+      if (isValidCoordPair(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+        break;
+      }
+    }
+
+    // Priority 2: Dropped pin in /maps/search/LAT,+LNG or /maps/place/LAT,+LNG
+    const pathPinMatch = s.match(/\/maps\/(?:search|place)\/(?:loc:)?(-?\d{1,3}(?:\.\d+)?)\s*(?:,|%2C)\s*(?:\+|%2B|%20|\s)*(-?\d{1,3}(?:\.\d+)?)/i);
+    if (pathPinMatch) {
+      const pLat = Number(pathPinMatch[1]);
+      const pLng = Number(pathPinMatch[2]);
+      if (isValidCoordPair(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+        break;
+      }
+    }
+
+    // Priority 3: Query params (?q=loc:LAT,+LNG / ll= / query= / center= / destination= / sll=)
+    const qMatch = s.match(/[?&](?:q|ll|query|center|destination|sll)=(?:loc:)?(-?\d{1,3}(?:\.\d+)?)\s*(?:,|%2C)\s*(?:\+|%2B|%20|\s)*(-?\d{1,3}(?:\.\d+)?)/i);
+    if (qMatch) {
+      const pLat = Number(qMatch[1]);
+      const pLng = Number(qMatch[2]);
+      if (isValidCoordPair(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+        break;
+      }
+    }
+
+    // Priority 3b: Query param separated purely by + or space (?q=loc:-2.388328+40.697368)
+    const qPlusMatch = s.match(/[?&](?:q|ll|query|destination)=loc:(-?\d{1,3}(?:\.\d+)?)(?:\+|%2B|\s+)(-?\d{1,3}(?:\.\d+)?)/i);
+    if (qPlusMatch) {
+      const pLat = Number(qPlusMatch[1]);
+      const pLng = Number(qPlusMatch[2]);
+      if (isValidCoordPair(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+        break;
+      }
+    }
+
+    // Priority 4: Viewport center (@LAT,LNG)
+    const atMatch = s.match(/@(-?\d{1,3}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
+    if (atMatch) {
+      const pLat = Number(atMatch[1]);
+      const pLng = Number(atMatch[2]);
+      if (isValidCoordPair(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+        break;
+      }
+    }
+  }
+
+  if (!isValidCoordPair(lat, lng)) {
+    return null;
   }
 
   return {
     lat: Math.round(lat * 1000000) / 1000000,
     lng: Math.round(lng * 1000000) / 1000000,
-    suggestedName
+    suggestedName: extractPlaceName(urlStr)
   };
 }
 
@@ -420,13 +487,83 @@ function isAllowedGoogleMapUrl(urlStr) {
   }
 }
 
+function extractCoordsFromMapsHtml(html) {
+  const raw = String(html || '');
+  if (!raw) return null;
+
+  let suggestedName = '';
+  const titleMatch = raw.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+  if (titleMatch && titleMatch[1]) {
+    suggestedName = titleMatch[1].replace(/\s*[-·]\s*Google Maps.*$/i, '').trim().slice(0, 120);
+  }
+
+  // Fallback 1: exact pin marker inside staticmap / og:image (never the US server center!)
+  const markerMatch = raw.match(/markers=[^"'&\s<>]*?(-?\d{1,3}\.\d{3,})(?:%2C|,)(\+|-|%2B)?(\d{1,3}\.\d{3,})/i);
+  if (markerMatch) {
+    const lat = Number(markerMatch[1]);
+    const sign = markerMatch[2] === '-' ? -1 : 1;
+    const lng = sign * Number(markerMatch[3]);
+    if (isValidCoordPair(lat, lng) && !isUsServerCenterFallback(lat, lng)) {
+      return {
+        lat: Math.round(lat * 1000000) / 1000000,
+        lng: Math.round(lng * 1000000) / 1000000,
+        suggestedName: /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(suggestedName) ? '' : suggestedName
+      };
+    }
+  }
+
+  // Fallback 2: decimal coordinates right inside og:title or og:description
+  const metaTexts = [
+    suggestedName,
+    (raw.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) || [])[1] || ''
+  ];
+  for (const txt of metaTexts) {
+    const m = String(txt || '').match(/(-?\d{1,3}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (isValidCoordPair(lat, lng) && !isUsServerCenterFallback(lat, lng)) {
+        return {
+          lat: Math.round(lat * 1000000) / 1000000,
+          lng: Math.round(lng * 1000000) / 1000000,
+          suggestedName: ''
+        };
+      }
+    }
+  }
+
+  // Fallback 3: embedded Google Maps URL with exact pin inside HTML
+  const embedMatches = raw.match(/https:\/\/(?:www\.)?google\.com\/maps\/[^"'\s<>\\]+/gi) || [];
+  for (const u of embedMatches) {
+    const parsed = parseGoogleMapsUrl(u.replace(/\\u0026/g, '&').replace(/&amp;/g, '&'));
+    if (parsed && !isUsServerCenterFallback(parsed.lat, parsed.lng)) {
+      return parsed;
+    }
+  }
+
+  // Fallback 4: staticmap center ONLY if clearly NOT the Iowa us-central1 server fallback
+  const metaCenter = raw.match(/center=(-?\d{1,3}\.\d{3,})(?:%2C|,)\s*(?:\+|%2B)?(-?\d{1,3}\.\d{3,})/i);
+  if (metaCenter) {
+    const lat = Number(metaCenter[1]);
+    const lng = Number(metaCenter[2]);
+    if (isValidCoordPair(lat, lng) && !isUsServerCenterFallback(lat, lng) && isWithinKenyaBounds(lat, lng)) {
+      return {
+        lat: Math.round(lat * 1000000) / 1000000,
+        lng: Math.round(lng * 1000000) / 1000000,
+        suggestedName
+      };
+    }
+  }
+
+  return null;
+}
+
 async function resolveGoogleMapUrl(rawUrl) {
   const inputUrl = String(rawUrl || '').trim();
   if (!isAllowedGoogleMapUrl(inputUrl)) {
     throw new Error('Please paste a valid Google Maps link (e.g., https://maps.app.goo.gl/... or https://www.google.com/maps/...).');
   }
 
-  // Check if coordinates are already directly inside the URL
   const direct = parseGoogleMapsUrl(inputUrl);
   if (direct) {
     return {
@@ -436,11 +573,10 @@ async function resolveGoogleMapUrl(rawUrl) {
     };
   }
 
-  // Safely follow up to 5 redirects strictly within Google domains
   let currentUrl = inputUrl;
   let lastHtml = '';
 
-  for (let hop = 0; hop < 5; hop++) {
+  for (let hop = 0; hop < 7; hop++) {
     if (!isAllowedGoogleMapUrl(currentUrl)) {
       throw new Error('Redirect pointed outside allowed Google Maps domains.');
     }
@@ -453,8 +589,9 @@ async function resolveGoogleMapUrl(rawUrl) {
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; KedirectoryBot/1.0; +https://kedirectory.co.ke)',
-          'Accept': 'text/html,application/xhtml+xml'
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-KE,en;q=0.9'
         },
         signal: controller.signal
       });
@@ -480,47 +617,23 @@ async function resolveGoogleMapUrl(rawUrl) {
     }
 
     if (resp.ok) {
-      lastHtml = (await resp.text().catch(() => '')).slice(0, 260000);
+      lastHtml = (await resp.text().catch(() => '')).slice(0, 350000);
     }
     break;
   }
 
-  // Fallback: inspect HTML meta/og tags or staticmap center
   if (lastHtml) {
-    const metaCenter = lastHtml.match(/center=(-?\d{1,3}\.\d+)(?:%2C|,)(-?\d{1,3}\.\d+)/i);
-    if (metaCenter) {
-      const lat = Number(metaCenter[1]);
-      const lng = Number(metaCenter[2]);
-      if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-        let suggestedName = '';
-        const titleMatch = lastHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
-        if (titleMatch && titleMatch[1]) {
-          suggestedName = titleMatch[1].replace(/\s*-\s*Google Maps.*$/i, '').trim().slice(0, 120);
-        }
-        return {
-          lat: Math.round(lat * 1000000) / 1000000,
-          lng: Math.round(lng * 1000000) / 1000000,
-          suggestedName,
-          resolvedUrl: currentUrl,
-          outsideKenyaWarning: !isWithinKenyaBounds(lat, lng)
-        };
-      }
-    }
-
-    const embedUrlMatch = lastHtml.match(/https:\/\/(?:www\.)?google\.com\/maps\/[^"'\s<>]+/);
-    if (embedUrlMatch) {
-      const parsedEmbed = parseGoogleMapsUrl(embedUrlMatch[0]);
-      if (parsedEmbed) {
-        return {
-          ...parsedEmbed,
-          resolvedUrl: embedUrlMatch[0],
-          outsideKenyaWarning: !isWithinKenyaBounds(parsedEmbed.lat, parsedEmbed.lng)
-        };
-      }
+    const htmlCoords = extractCoordsFromMapsHtml(lastHtml);
+    if (htmlCoords) {
+      return {
+        ...htmlCoords,
+        resolvedUrl: currentUrl,
+        outsideKenyaWarning: !isWithinKenyaBounds(htmlCoords.lat, htmlCoords.lng)
+      };
     }
   }
 
-  throw new Error('Could not read coordinates from that short link. Open it in Google Maps, tap the pin, and copy the full link or Latitude/Longitude.');
+  throw new Error('Could not read exact pin coordinates from that short link. In Google Maps Share, copy the displayed coordinates (e.g. -2.388328, 40.697368) and enter them directly into Latitude & Longitude.');
 }
 
 // =========================================================================
@@ -607,7 +720,6 @@ function extractReadablePageSignals(html, pageUrl) {
     getTagText(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)
   ).slice(0, 400);
 
-  // Extract JSON-LD schema.org blocks
   const jsonLdBlocks = [];
   const ldRegex = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
   let ldMatch;
@@ -616,7 +728,6 @@ function extractReadablePageSignals(html, pageUrl) {
     if (chunk) jsonLdBlocks.push(chunk);
   }
 
-  // Extract contact & social links from hrefs
   const telLinks = [];
   const mailtoLinks = [];
   const waLinks = [];
@@ -642,7 +753,6 @@ function extractReadablePageSignals(html, pageUrl) {
     }
   }
 
-  // Strip scripts, styles, SVGs, comments, HTML tags
   const cleanText = raw
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -734,7 +844,6 @@ async function fetchSafePublicWebpage(rawUrl) {
       throw new Error('URL does not point to a readable webpage.');
     }
 
-    // Stream-cap download to 1.5 MB
     const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
     let html = '';
     if (reader) {

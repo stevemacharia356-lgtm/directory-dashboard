@@ -11,11 +11,13 @@ function escapeHtml(str) {
 
 // Generate directory slug from niche and location
 function generateSlug(nicheSlug, locationName) {
-  const locationSlug = (locationName || '')
+  const cleanNiche = String(nicheSlug || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  const locationSlug = String(locationName || '')
     .toLowerCase()
     .replace(/\s+/g, '-')
-    .replace(/[^a-z0-9-]/g, '');
-  return `${nicheSlug}-${locationSlug}`;
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/^-+|-+$/g, '');
+  return [cleanNiche, locationSlug].filter(Boolean).join('-');
 }
 
 // Validate Kenya coordinates
@@ -122,27 +124,71 @@ function lookupKenyaCounty(locationText) {
   return '';
 }
 
-// Parse Google Maps coordinates directly in browser (0 Cloud Function calls if full URL)
+function isValidLocalCoordPair(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 && lat <= 90 &&
+    lng >= -180 && lng <= 180 &&
+    !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
+  );
+}
+
+// Parse raw coordinates OR Google Maps URL directly in browser (0 Cloud Function calls if full URL)
 function extractCoordsFromMapsUrl(urlStr) {
   const s = String(urlStr || '').trim();
   if (!s) return null;
 
+  let decoded = s;
+  try { decoded = decodeURIComponent(s); } catch (e) {}
+
   let lat = null, lng = null, name = '';
-  const pin = s.match(/!3d(-?\d{1,3}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
-  if (pin) {
-    lat = Number(pin[1]);
-    lng = Number(pin[2]);
-  } else {
-    const at = s.match(/@(-?\d{1,3}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
-    if (at) {
+
+  // Priority 0: Raw pasted coordinates (e.g. "-2.388328, 40.697368")
+  const rawPair = s.match(/^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+  if (rawPair) {
+    lat = Number(rawPair[1]);
+    lng = Number(rawPair[2]);
+    if (isValidLocalCoordPair(lat, lng)) {
+      return { lat: Math.round(lat * 1000000) / 1000000, lng: Math.round(lng * 1000000) / 1000000, name: '' };
+    }
+    return null;
+  }
+
+  for (const cand of [s, decoded]) {
+    const pin = cand.match(/!3d(-?\d{1,3}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
+    if (pin && isValidLocalCoordPair(Number(pin[1]), Number(pin[2]))) {
+      lat = Number(pin[1]);
+      lng = Number(pin[2]);
+      break;
+    }
+
+    const pathPin = cand.match(/\/maps\/(?:search|place)\/(?:loc:)?(-?\d{1,3}(?:\.\d+)?)\s*(?:,|%2C)\s*(?:\+|%2B|%20|\s)*(-?\d{1,3}(?:\.\d+)?)/i);
+    if (pathPin && isValidLocalCoordPair(Number(pathPin[1]), Number(pathPin[2]))) {
+      lat = Number(pathPin[1]);
+      lng = Number(pathPin[2]);
+      break;
+    }
+
+    const q = cand.match(/[?&](?:q|ll|query|center|destination|sll)=(?:loc:)?(-?\d{1,3}(?:\.\d+)?)\s*(?:,|%2C)\s*(?:\+|%2B|%20|\s)*(-?\d{1,3}(?:\.\d+)?)/i);
+    if (q && isValidLocalCoordPair(Number(q[1]), Number(q[2]))) {
+      lat = Number(q[1]);
+      lng = Number(q[2]);
+      break;
+    }
+
+    const qPlus = cand.match(/[?&](?:q|ll|query|destination)=loc:(-?\d{1,3}(?:\.\d+)?)(?:\+|%2B|\s+)(-?\d{1,3}(?:\.\d+)?)/i);
+    if (qPlus && isValidLocalCoordPair(Number(qPlus[1]), Number(qPlus[2]))) {
+      lat = Number(qPlus[1]);
+      lng = Number(qPlus[2]);
+      break;
+    }
+
+    const at = cand.match(/@(-?\d{1,3}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
+    if (at && isValidLocalCoordPair(Number(at[1]), Number(at[2]))) {
       lat = Number(at[1]);
       lng = Number(at[2]);
-    } else {
-      const q = s.match(/[?&](?:q|ll|query|center)=(-?\d{1,3}(?:\.\d+)?)(?:,|%2C|\s+)(-?\d{1,3}(?:\.\d+)?)/i);
-      if (q) {
-        lat = Number(q[1]);
-        lng = Number(q[2]);
-      }
+      break;
     }
   }
 
@@ -154,7 +200,7 @@ function extractCoordsFromMapsUrl(urlStr) {
     } catch (e) {}
   }
 
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+  if (isValidLocalCoordPair(lat, lng)) {
     return { lat: Math.round(lat * 1000000) / 1000000, lng: Math.round(lng * 1000000) / 1000000, name };
   }
   return null;
@@ -169,7 +215,7 @@ async function resolveGoogleMapLinkInput(urlInputId, latInputId, lngInputId, nam
   const rawUrl = urlEl ? urlEl.value.trim() : '';
 
   if (!rawUrl) {
-    alert('Please paste a Google Maps link first (e.g. from Google Maps > Share > Copy link).');
+    alert('Please paste a Google Maps link or coordinates (e.g. -2.388328, 40.697368) first.');
     return;
   }
 
@@ -179,7 +225,10 @@ async function resolveGoogleMapLinkInput(urlInputId, latInputId, lngInputId, nam
     if (lngEl) lngEl.value = local.lng;
     if (nameEl && !nameEl.value.trim() && local.name) nameEl.value = local.name;
     if (urlEl) urlEl.value = '';
-    alert(`✓ Pin extracted: Latitude ${local.lat}, Longitude ${local.lng}`);
+    const warn = !validateKenyaCoordinates(local.lat, local.lng)
+      ? '\n\n⚠️ Warning: These coordinates appear OUTSIDE Kenya. Please double-check your pin!'
+      : '';
+    alert(`✓ Pin extracted: Latitude ${local.lat}, Longitude ${local.lng}${warn}`);
     return;
   }
 

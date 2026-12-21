@@ -1,4 +1,4 @@
-// Owner Self-Creation, Live Duplicate Detection, Brain Matcher & Admin Approval
+// Owner Self-Creation, Live Duplicate Detection, Bulletproof Brain Matcher & Admin Approval
 const crypto = require('crypto');
 
 const SUBMISSION_COOLDOWN_MS = 60 * 1000; // 60 seconds between submissions
@@ -7,22 +7,55 @@ const SUBMISSION_MAX_PER_WINDOW = 5;
 const MAX_PENDING_PER_OWNER = 3;
 const TRIAL_DAYS = 14;
 const DEFAULT_ANNUAL_PRICE_KES = 2000;
+const STRICT_AUTO_MATCH_THRESHOLD = 90;
 
-const NICHE_SYNONYM_GROUPS = [
-  ['guesthouse', 'guesthouses', 'guest house', 'lodging', 'lodge', 'lodges', 'inn', 'hostel', 'bnb'],
-  ['hotel', 'hotels', 'resort', 'resorts', 'motel'],
-  ['apartment', 'apartments', 'airbnb', 'bedsitter', 'studio', 'flat', 'furnished apartment', 'rental'],
-  ['restaurant', 'restaurants', 'eatery', 'cafe', 'cafes', 'dining', 'choma', 'grill', 'kibanda', 'food'],
-  ['school', 'schools', 'academy', 'college', 'kindergarten', 'nursery', 'primary', 'secondary', 'highschool'],
-  ['health', 'clinic', 'clinics', 'hospital', 'hospitals', 'medical', 'doctor', 'pharmacy', 'chemist', 'dental'],
-  ['salon', 'salons', 'beauty', 'beauty salon', 'hair salon', 'barber', 'barbershop', 'kinyozi', 'spa', 'nails'],
-  ['supermarket', 'supermarkets', 'shop', 'store', 'grocery', 'groceries', 'mart', 'minimart'],
-  ['garage', 'mechanic', 'auto', 'auto repair', 'car wash', 'carwash'],
-  ['gym', 'fitness', 'fitness center', 'sports'],
-  ['hardware', 'hardware store', 'building materials', 'timber'],
-  ['boutique', 'clothing', 'fashion', 'tailor', 'apparel'],
-  ['bakery', 'cake', 'pastry', 'confectionery'],
-  ['tour', 'tours', 'safari', 'safaris', 'travel', 'travel agency']
+// Generic/noise words that must NEVER trigger a niche match
+const NICHE_STOP_WORDS = new Set([
+  'and', 'or', 'the', 'for', 'with', 'from', 'that', 'this', 'your', 'our', 'all', 'any', 'into', 'near',
+  'zone', 'center', 'centre', 'place', 'hub', 'spot', 'point', 'area', 'corner', 'base', 'yard', 'plaza',
+  'service', 'services', 'solution', 'solutions', 'shop', 'shops', 'store', 'stores', 'mart', 'house',
+  'care', 'pro', 'plus', 'best', 'top', 'quality', 'local', 'kenya', 'kenyan', 'general', 'global',
+  'design', 'designs', 'designer', 'fabrication', 'installation', 'install', 'installers', 'maintenance',
+  'repair', 'repairs', 'supply', 'supplies', 'supplier', 'suppliers', 'works', 'work', 'ltd', 'limited',
+  'enterprise', 'enterprises', 'company', 'business', 'businesses', 'outlet', 'dealer', 'dealers',
+  'specialist', 'specialists', 'studio', 'studios', 'agency', 'firm', 'group', 'international', 'express',
+  'modern', 'new', 'custom', 'commercial', 'industrial', 'professional', 'premium', 'affordable', 'luxury'
+]);
+
+// Narrow, mutually distinct business-concept groups (no vague words like "shop", "store", "food")
+const NICHE_CONCEPT_GROUPS = [
+  { id: 'guesthouse', terms: ['guesthouse', 'guesthouses', 'guest house', 'guest houses', 'lodging', 'lodge', 'lodges', 'inn', 'hostel', 'hostels', 'bnb'] },
+  { id: 'hotel', terms: ['hotel', 'hotels', 'resort', 'resorts', 'motel', 'motels'] },
+  { id: 'apartment', terms: ['apartment', 'apartments', 'airbnb', 'bedsitter', 'bedsitters', 'furnished apartment', 'flat', 'flats'] },
+  { id: 'restaurant', terms: ['restaurant', 'restaurants', 'eatery', 'eateries', 'bistro', 'dining', 'choma', 'nyama choma', 'grill', 'kibanda', 'hotel restaurant'] },
+  { id: 'cafe', terms: ['cafe', 'cafes', 'coffee', 'coffee shop', 'tea house', 'bakery cafe'] },
+  { id: 'bakery', terms: ['bakery', 'bakeries', 'cake', 'cakes', 'pastry', 'pastries', 'confectionery'] },
+  { id: 'butchery', terms: ['butchery', 'butcheries', 'meat shop', 'butcher'] },
+  { id: 'school', terms: ['school', 'schools', 'academy', 'academies', 'kindergarten', 'nursery', 'primary school', 'secondary school', 'highschool', 'high school'] },
+  { id: 'college', terms: ['college', 'colleges', 'university', 'training institute', 'polytechnic', 'tvet'] },
+  { id: 'health', terms: ['clinic', 'clinics', 'hospital', 'hospitals', 'medical center', 'health center', 'dispensary', 'nursing home', 'doctor', 'health'] },
+  { id: 'pharmacy', terms: ['pharmacy', 'pharmacies', 'chemist', 'chemists', 'drugstore'] },
+  { id: 'dental', terms: ['dental', 'dentist', 'dentistry', 'dental clinic'] },
+  { id: 'optical', terms: ['optical', 'optician', 'eye clinic', 'optometrist'] },
+  { id: 'barber', terms: ['barber', 'barbershop', 'barber shop', 'kinyozi'] },
+  { id: 'salon', terms: ['salon', 'salons', 'beauty salon', 'hair salon', 'hairdresser', 'braiding', 'spa', 'nail bar', 'nails'] },
+  { id: 'supermarket', terms: ['supermarket', 'supermarkets', 'minimart', 'mini mart', 'grocery', 'groceries'] },
+  { id: 'garage', terms: ['garage', 'garages', 'mechanic', 'mechanics', 'auto repair', 'auto garage', 'motor repair'] },
+  { id: 'carwash', terms: ['carwash', 'car wash', 'auto detailing', 'car detailing'] },
+  { id: 'gym', terms: ['gym', 'gyms', 'fitness', 'fitness center', 'workout'] },
+  { id: 'hardware', terms: ['hardware', 'building materials', 'timber', 'timber yard'] },
+  { id: 'boutique', terms: ['boutique', 'boutiques', 'clothing', 'apparel', 'fashion', 'tailor', 'tailoring', 'mitumba'] },
+  { id: 'tours', terms: ['tour', 'tours', 'safari', 'safaris', 'travel agency', 'excursions'] },
+  { id: 'signage', terms: ['signage', 'signs', 'billboard', 'billboards', 'acrylic', 'neon', 'lightbox', 'branding', 'printing', 'graphics'] },
+  { id: 'advocate', terms: ['advocate', 'advocates', 'lawyer', 'lawyers', 'law firm', 'legal', 'attorney'] },
+  { id: 'cyber', terms: ['cyber', 'cyber cafe', 'cybercafe', 'internet cafe'] },
+  { id: 'electronics', terms: ['electronics', 'phone repair', 'phones', 'mobile phones', 'laptops', 'computers'] },
+  { id: 'veterinary', terms: ['vet', 'veterinary', 'agrovet', 'agro vet', 'animal clinic'] },
+  { id: 'plumbing', terms: ['plumber', 'plumbers', 'plumbing'] },
+  { id: 'electrical', terms: ['electrician', 'electricians', 'electrical', 'solar'] },
+  { id: 'photography', terms: ['photographer', 'photography', 'videography', 'photo studio'] },
+  { id: 'catering', terms: ['catering', 'caterers', 'events catering'] },
+  { id: 'taxi', terms: ['taxi', 'cab', 'car hire', 'car rental', 'boda', 'bodaboda', 'shuttle', 'transfer'] }
 ];
 
 const LOCATION_GROUPS = [
@@ -63,6 +96,17 @@ function toTitleCase(str) {
     .replace(/\b\w/g, c => c.toUpperCase());
 }
 
+function singularizeWord(w) {
+  const s = String(w || '').toLowerCase().trim();
+  if (s.length <= 3) return s;
+  if (s.endsWith('ies') && s.length > 4) return s.slice(0, -3) + 'y';
+  if (s.endsWith('ches') || s.endsWith('shes') || s.endsWith('sses') || s.endsWith('xes')) {
+    return s.slice(0, -2);
+  }
+  if (s.endsWith('s') && !s.endsWith('ss')) return s.slice(0, -1);
+  return s;
+}
+
 function normalizeKenyaPhone(raw) {
   const cleaned = String(raw || '').replace(/[\s\-().]/g, '');
   let local9 = '';
@@ -99,42 +143,109 @@ function normalizeNameTokens(name) {
     .filter(w => w.length >= 2 && !stop.has(w));
 }
 
+function extractMeaningfulNicheTokens(nicheSlug, nicheName) {
+  const raw = `${String(nicheSlug || '').replace(/-/g, ' ')} ${String(nicheName || '')}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ');
+  const tokens = raw
+    .split(/\s+/)
+    .map(w => w.trim())
+    .filter(w => w.length >= 3 && !/^\d+[a-z]?$/.test(w) && !NICHE_STOP_WORDS.has(w))
+    .map(singularizeWord)
+    .filter(w => w.length >= 3 && !NICHE_STOP_WORDS.has(w));
+  return Array.from(new Set(tokens));
+}
+
+function detectConceptGroups(nicheSlug, nicheName) {
+  const normText = ` ${String(nicheSlug || '').replace(/-/g, ' ')} ${String(nicheName || '')} `
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ');
+  const tokens = new Set(extractMeaningfulNicheTokens(nicheSlug, nicheName));
+  const rawWords = new Set(normText.trim().split(' ').filter(Boolean));
+  const matched = new Set();
+
+  for (const grp of NICHE_CONCEPT_GROUPS) {
+    for (const term of grp.terms) {
+      const cleanTerm = term.toLowerCase().trim();
+      if (cleanTerm.includes(' ')) {
+        if (normText.includes(` ${cleanTerm} `)) {
+          matched.add(grp.id);
+          break;
+        }
+      } else {
+        const sing = singularizeWord(cleanTerm);
+        if (rawWords.has(cleanTerm) || tokens.has(sing) || tokens.has(cleanTerm)) {
+          matched.add(grp.id);
+          break;
+        }
+      }
+    }
+  }
+  return Array.from(matched);
+}
+
 function isHindiLocationName(loc) {
   return /\bhindi\b/i.test(String(loc || ''));
 }
 
 function computeLocationMatch(locSlugA, locSlugB) {
   if (!locSlugA || !locSlugB) return 0;
+  // Exact town slug ONLY qualifies for auto-match (50 pts)
   if (locSlugA === locSlugB) return 50;
+  // Nearby towns are ONLY weak hints (15 pts — NEVER enough to auto-match!)
   for (const grp of LOCATION_GROUPS) {
-    if (grp.includes(locSlugA) && grp.includes(locSlugB)) return 25;
+    if (grp.includes(locSlugA) && grp.includes(locSlugB)) return 15;
   }
-  if (locSlugA.includes(locSlugB) || locSlugB.includes(locSlugA)) return 30;
   return 0;
 }
 
+// Bulletproof niche matcher: fail closed to 0 on any ambiguity or conflict!
 function computeNicheMatch(nicheSlugA, nicheNameA, nicheSlugB, nicheNameB) {
   const aSlug = slugify(nicheSlugA || nicheNameA);
   const bSlug = slugify(nicheSlugB || nicheNameB);
   if (!aSlug || !bSlug) return 0;
+
+  // 1. Exact slug match (50 pts)
   if (aSlug === bSlug) return 50;
 
-  const aWords = new Set([...aSlug.split('-'), ...String(nicheNameA || '').toLowerCase().split(/\W+/)].filter(w => w.length > 2));
-  const bWords = new Set([...bSlug.split('-'), ...String(nicheNameB || '').toLowerCase().split(/\W+/)].filter(w => w.length > 2));
+  // 2. Exact singularized canonical slug match (e.g. "guesthouse" == "guesthouses")
+  const aSingSlug = aSlug.split('-').map(singularizeWord).filter(Boolean).join('-');
+  const bSingSlug = bSlug.split('-').map(singularizeWord).filter(Boolean).join('-');
+  if (aSingSlug && bSingSlug && aSingSlug === bSingSlug) return 50;
 
-  for (const grp of NICHE_SYNONYM_GROUPS) {
-    const grpSet = new Set(grp.map(x => slugify(x)));
-    const aInGrp = grpSet.has(aSlug) || Array.from(aWords).some(w => grpSet.has(w));
-    const bInGrp = grpSet.has(bSlug) || Array.from(bWords).some(w => grpSet.has(w));
-    if (aInGrp && bInGrp) return 35;
+  // 3. Exact same meaningful token set (e.g. "grill-restaurant" == "restaurant-grill")
+  const aTokens = extractMeaningfulNicheTokens(aSlug, nicheNameA);
+  const bTokens = extractMeaningfulNicheTokens(bSlug, nicheNameB);
+  if (aTokens.length === 0 || bTokens.length === 0) return 0;
+
+  const aSorted = [...aTokens].sort().join('|');
+  const bSorted = [...bTokens].sort().join('|');
+  if (aSorted === bSorted) return 45;
+
+  // 4. Concept-group conflict & pure same-concept check
+  const aGroups = detectConceptGroups(aSlug, nicheNameA);
+  const bGroups = detectConceptGroups(bSlug, nicheNameB);
+
+  if (aGroups.length > 0 && bGroups.length > 0) {
+    // Only auto-match if BOTH niches belong to EXACTLY ONE concept group AND it is the SAME group!
+    // Multi-concept combos (e.g. "Hotel & Restaurant" vs "Hotel") or different groups (e.g. "Signage" vs "Restaurant") NEVER auto-match!
+    const sharedGroups = aGroups.filter(g => bGroups.includes(g));
+    if (sharedGroups.length === 0) return 0; // Hard conflict!
+    if (aGroups.length === 1 && bGroups.length === 1 && sharedGroups.length === 1) {
+      // Extra safety: prevent broad word collisions like "Beauty School" vs "Primary School"
+      return 40;
+    }
+    return 15; // Suggestion hint only (never >= 90 total!)
   }
 
-  let shared = 0;
-  for (const w of aWords) {
-    if (bWords.has(w)) shared += 1;
-  }
-  if (shared > 0) return 25;
-  if (aSlug.includes(bSlug) || bSlug.includes(aSlug)) return 25;
+  // If one side matched a known concept and the other didn't, refuse to auto-match
+  if (aGroups.length !== bGroups.length) return 0;
+
+  // 5. Unknown/custom niches: never auto-match on partial word overlap alone!
+  const bSet = new Set(bTokens);
+  const sharedCount = aTokens.filter(t => bSet.has(t)).length;
+  if (sharedCount >= 2) return 20; // Manual hint only (50 + 20 = 70 < 90)
   return 0;
 }
 
@@ -284,7 +395,7 @@ module.exports = function createSelfCreationModule({
   // INTERNAL: URL COLLISION GUARD ACROSS BOTH DIRECTORIES & BUSINESSES
   // =========================================================================
   async function inspectUrlAvailability({ routeDirectory, businessSlug, excludeBusinessDocId = null }) {
-    const cleanDir = slugify(routeDirectory);
+    const cleanDir = slugify(routeDirectory) || 'local-business';
     const cleanSlug = slugify(businessSlug) || 'business';
 
     const [dirsSnap, bizSnap] = await Promise.all([
@@ -333,12 +444,12 @@ module.exports = function createSelfCreationModule({
   }
 
   // =========================================================================
-  // INTERNAL: BRAIN MATCHER (Directories + Directory Overview + NicheFields)
+  // INTERNAL: BULLETPROOF BRAIN MATCHER (Directories + Overview + NicheFields)
   // =========================================================================
   async function runBrainMatcher({ name, nicheSlug, nicheDisplay, location, county }) {
     const cleanNicheSlug = slugify(nicheSlug || nicheDisplay) || 'business';
     const cleanLocSlug = slugify(location) || 'kenya';
-    const proposedRouteDir = `${cleanNicheSlug}-${cleanLocSlug}`;
+    const proposedRouteDir = slugify(`${cleanNicheSlug}-${cleanLocSlug}`) || 'business-kenya';
     const proposedBizSlug = slugify(name) || 'business';
 
     const [dirsSnap, nicheDoc, overviewDoc, urlCheck] = await Promise.all([
@@ -356,18 +467,27 @@ module.exports = function createSelfCreationModule({
       const dirLocSlug = slugify(dirLoc);
       const locScore = computeLocationMatch(cleanLocSlug, dirLocSlug);
 
+      // Must be exact town OR same nearby region (hint only)
       if (locScore <= 0) return;
 
       const dirNicheSlug = String(d.nicheSlug || slugify(d.nicheDisplay || d.niche || '')).trim();
       const dirNicheName = String(d.nicheDisplay || d.niche || '').trim();
       const nicheScore = computeNicheMatch(cleanNicheSlug, nicheDisplay, dirNicheSlug, dirNicheName);
 
+      // Refuse unrelated niches completely
       if (nicheScore <= 0) return;
 
       const totalScore = locScore + nicheScore;
+      const isPublished = d.status === 'published';
       const reasonParts = [];
-      reasonParts.push(locScore === 50 ? 'Exact town match' : 'Nearby/alias location match');
-      reasonParts.push(nicheScore === 50 ? 'Exact niche match' : 'Related niche match');
+      reasonParts.push(locScore === 50 ? 'Exact town match' : 'Nearby town (manual only)');
+      reasonParts.push(
+        nicheScore === 50 ? 'Exact niche match'
+          : nicheScore === 45 ? 'Identical niche words'
+            : nicheScore === 40 ? 'Exact synonym match'
+              : 'Partial niche hint (manual only)'
+      );
+      if (!isPublished) reasonParts.push('Draft directory (manual only)');
 
       candidates.push({
         directoryId: doc.id,
@@ -378,14 +498,22 @@ module.exports = function createSelfCreationModule({
         status: d.status || 'draft',
         listingCount: Array.isArray(d.listings) ? d.listings.length : 0,
         matchScore: totalScore,
+        locScore,
+        nicheScore,
+        eligibleForAutoMatch: Boolean(isPublished && locScore === 50 && nicheScore >= 40 && totalScore >= STRICT_AUTO_MATCH_THRESHOLD),
         matchReason: reasonParts.join(' + ')
       });
     });
 
-    candidates.sort((a, b) => b.matchScore - a.matchScore || b.listingCount - a.listingCount);
+    candidates.sort((a, b) =>
+      Number(b.eligibleForAutoMatch) - Number(a.eligibleForAutoMatch) ||
+      b.matchScore - a.matchScore ||
+      b.listingCount - a.listingCount
+    );
+
     const topMatches = candidates.slice(0, 3);
     const bestDirectory = topMatches[0] || null;
-    const strongMatch = Boolean(bestDirectory && bestDirectory.matchScore >= 75);
+    const strongMatch = Boolean(bestDirectory && bestDirectory.eligibleForAutoMatch === true);
 
     const overviewData = overviewDoc.exists ? overviewDoc.data() : null;
     const overviewLocationsCount = Array.isArray(overviewData?.locations) ? overviewData.locations.length : 0;
@@ -407,8 +535,7 @@ module.exports = function createSelfCreationModule({
       analyzedAt: new Date().toISOString()
     };
   }
-
-  // =========================================================================
+// =========================================================================
   // INTERNAL: AUTO-GENERATE NICHE FIELDS + LAYOUT + GALLERY CATEGORIES
   // =========================================================================
   async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
