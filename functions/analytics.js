@@ -56,6 +56,13 @@ function getNairobiDateStr(date = new Date()) {
   }
 }
 
+function getPreviousMonthKey(monthKey) {
+  const parts = String(monthKey || '').split('-').map(Number);
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return '';
+  const d = new Date(Date.UTC(parts[0], parts[1] - 2, 1));
+  return d.toISOString().slice(0, 7);
+}
+
 function getDateWindowStrings(days) {
   const clamped = Math.max(1, Math.min(90, Number(days) || 30));
   const now = new Date();
@@ -207,7 +214,6 @@ function computePageHealth(item, isLocked, isWorkerMode = false, contextInfo = {
       tips.push({ tip: 'Upload 3+ categorized gallery photos', points: 8, step: 4 });
     }
   } else {
-    // Workers only upload 1 cover photo; evaluate E-E-A-T completeness fairly out of 100
     if (hasThumbnail) score += 8;
   }
 
@@ -245,7 +251,6 @@ function computePageHealth(item, isLocked, isWorkerMode = false, contextInfo = {
       tips.push({ tip: 'Enable Online Bookings & direct M-Pesa setup', points: 10, step: 'booking' });
     }
   } else {
-    // Worker pages stay open until claimed; give remaining 20 pts for live + claim/E-E-A-T readiness
     if (contextInfo.liveOnSite) score += 10;
     else tips.push({ tip: 'Publish site so page goes live on kedirectory.co.ke', points: 10, step: 'publish' });
 
@@ -426,7 +431,6 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
       if (slug && cache.byDirListingSlug.has(`${dirId}__${slug}`)) {
         return cache.byDirListingSlug.get(`${dirId}__${slug}`);
       }
-      // Fallback if standalone niche_location page reported targetType='listing'
       if (businessId && cache.byKey.has(`biz__${businessId}`)) {
         return cache.byKey.get(`biz__${businessId}`);
       }
@@ -559,7 +563,6 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         updatedAt: nowIso
       }, { merge: true });
 
-      // Global rollup (excludes homepage views from business lead totals? No, track site rollup cleanly!)
       const siteTotalRef = db.collection('analyticsTotals').doc('site__global');
       batch.set(siteTotalRef, {
         entityKey: 'site__global',
@@ -597,6 +600,8 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
     }
 
     const now = new Date();
+    const currentMonthKey = getNairobiDateStr(now).slice(0, 7);
+    const prevMonthKey = getPreviousMonthKey(currentMonthKey);
     const { days, dates, startDate } = getDateWindowStrings(data?.days || 30);
 
     try {
@@ -630,7 +635,6 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         db.collection('analyticsDaily').where('date', '>=', startDate).get()
       ]);
 
-      // 1. Inventory & Standing across directories + standalone businesses
       let totalDirectories = 0;
       let publishedDirectories = 0;
       let draftDirectories = 0;
@@ -645,6 +649,9 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
       let bookingsEnabledCount = 0;
       let potentialAnnualKES = 0;
       let activePayingAnnualKES = 0;
+      let upcomingRenewal30dCount = 0;
+      let upcomingRenewal30dKES = 0;
+      let healthScoreSum = 0;
 
       const entityMetaMap = new Map();
       const nicheAgg = new Map();
@@ -702,7 +709,8 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
       dirSnap.forEach((doc) => {
         const d = doc.data() || {};
         totalDirectories += 1;
-        if (d.status === 'published') publishedDirectories += 1;
+        const isDirPublished = d.status === 'published';
+        if (isDirPublished) publishedDirectories += 1;
         else draftDirectories += 1;
 
         const dirId = doc.id;
@@ -717,6 +725,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           nicheDisplay,
           locationSlug: d.location || '',
           locationDisplay,
+          published: isDirPublished,
           url: `https://kedirectory.co.ke/${dirId}/`
         });
 
@@ -728,7 +737,8 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           potentialAnnualKES += priceKES;
 
           const standing = getStandingDetails(l, isListingLocked, now);
-          if (l.verified === true) claimedCount += 1;
+          const isClaimed = l.verified === true;
+          if (isClaimed) claimedCount += 1;
           else unclaimedCount += 1;
 
           if (standing.status === 'paid') {
@@ -744,7 +754,14 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
             lockedCount += 1;
           }
 
+          if ((standing.status === 'paid' || standing.status === 'renewal_due') && standing.daysRemaining !== null && standing.daysRemaining <= 30) {
+            upcomingRenewal30dCount += 1;
+            upcomingRenewal30dKES += priceKES;
+          }
+
           if (l.bookingsEnabled === true) bookingsEnabledCount += 1;
+          const pageHealth = computePageHealth(l, standing.locked, false);
+          healthScoreSum += pageHealth.score;
 
           const lId = String(l.id || l.slug || '').trim();
           const eKey = `dir__${dirId}__${lId}`;
@@ -758,7 +775,11 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
             locationSlug: d.location || '',
             locationDisplay,
             url: `https://kedirectory.co.ke/${dirId}/${l.slug || lId}/`,
-            createdByWorkerUid: l.createdByWorkerUid || null
+            createdByWorkerUid: l.createdByWorkerUid || null,
+            verified: isClaimed,
+            standingStatus: standing.status,
+            healthScore: pageHealth.score,
+            published: isDirPublished
           });
 
           addGroupStat(nicheAgg, d.nicheSlug || nicheDisplay, nicheDisplay);
@@ -768,7 +789,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
             const w = ensureWorker(l.createdByWorkerUid);
             if (w) {
               w.pagesCreated += 1;
-              if (l.verified === true) w.claimedCount += 1;
+              if (isClaimed) w.claimedCount += 1;
               if (standing.status === 'paid' || standing.status === 'renewal_due') w.paidCount += 1;
             }
           }
@@ -782,7 +803,8 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         potentialAnnualKES += priceKES;
 
         const standing = getStandingDetails(b, isListingLocked, now);
-        if (b.verified === true) claimedCount += 1;
+        const isClaimed = b.verified === true;
+        if (isClaimed) claimedCount += 1;
         else unclaimedCount += 1;
 
         if (standing.status === 'paid') {
@@ -798,7 +820,14 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           lockedCount += 1;
         }
 
+        if ((standing.status === 'paid' || standing.status === 'renewal_due') && standing.daysRemaining !== null && standing.daysRemaining <= 30) {
+          upcomingRenewal30dCount += 1;
+          upcomingRenewal30dKES += priceKES;
+        }
+
         if (b.bookingsEnabled === true) bookingsEnabledCount += 1;
+        const pageHealth = computePageHealth(b, standing.locked, false);
+        healthScoreSum += pageHealth.score;
 
         const bizId = doc.id;
         const nicheDisplay = b.nicheDisplay || b.category || b.nicheSlug || 'Business';
@@ -806,6 +835,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         const liveUrl = b.routeType === 'niche_location' && b.routeDirectory
           ? `https://kedirectory.co.ke/${b.routeDirectory}/${b.slug || bizId}/`
           : `https://kedirectory.co.ke/business/${b.slug || bizId}/`;
+        const isBizPublished = b.status === 'published';
 
         const eKey = `biz__${bizId}`;
         entityMetaMap.set(eKey, {
@@ -818,13 +848,17 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           locationSlug: b.locationSlug || b.location || '',
           locationDisplay,
           url: liveUrl,
-          createdByWorkerUid: b.createdByWorkerUid || null
+          createdByWorkerUid: b.createdByWorkerUid || null,
+          verified: isClaimed,
+          standingStatus: standing.status,
+          healthScore: pageHealth.score,
+          published: isBizPublished
         });
 
         addGroupStat(nicheAgg, b.nicheSlug || nicheDisplay, nicheDisplay);
         addGroupStat(townAgg, b.locationSlug || b.location || locationDisplay, locationDisplay);
 
-        if (b.status === 'published' && b.routeType === 'niche_location' && b.nicheSlug && (b.locationSlug || b.location)) {
+        if (isBizPublished && b.routeType === 'niche_location' && b.nicheSlug && (b.locationSlug || b.location)) {
           const gKey = `${b.nicheSlug}__${b.locationSlug || b.location}`;
           standaloneGroups.set(gKey, (standaloneGroups.get(gKey) || 0) + 1);
         }
@@ -833,7 +867,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           const w = ensureWorker(b.createdByWorkerUid);
           if (w) {
             w.pagesCreated += 1;
-            if (b.verified === true) w.claimedCount += 1;
+            if (isClaimed) w.claimedCount += 1;
             if (standing.status === 'paid' || standing.status === 'renewal_due') w.paidCount += 1;
           }
         }
@@ -841,22 +875,32 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
 
       const totalBusinessPages = totalDirectoryListings + totalStandaloneBusinesses;
       const claimRatePct = totalBusinessPages > 0 ? Math.round((claimedCount / totalBusinessPages) * 100) : 0;
+      const avgPageHealthScore = totalBusinessPages > 0 ? Math.round(healthScoreSum / totalBusinessPages) : 0;
       let directoryOpportunitiesCount = 0;
       standaloneGroups.forEach((cnt) => {
         if (cnt >= 3) directoryOpportunitiesCount += 1;
       });
 
-      // 2. Payments & Wallets
+      // 2. Payments, Cash Collected & Wallets
       let collectedAnnualKES = 0;
+      let collectedAnnualThisMonthKES = 0;
+      let collectedAnnualLastMonthKES = 0;
       let approvedPaymentsCount = 0;
       let pendingPaymentsCount = 0;
       let pendingPaymentsKES = 0;
+
       paymentsSnap.forEach((doc) => {
         const p = doc.data() || {};
         const amt = Number(p.amountKES || DEFAULT_ANNUAL_PRICE_KES);
         if (p.status === 'approved') {
           approvedPaymentsCount += 1;
           collectedAnnualKES += amt;
+          const dt = toDateSafe(p.approvedAt || p.createdAt);
+          if (dt) {
+            const mk = getNairobiDateStr(dt).slice(0, 7);
+            if (mk === currentMonthKey) collectedAnnualThisMonthKES += amt;
+            else if (mk === prevMonthKey) collectedAnnualLastMonthKES += amt;
+          }
         } else if (p.status === 'pending') {
           pendingPaymentsCount += 1;
           pendingPaymentsKES += amt;
@@ -864,16 +908,32 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
       });
 
       let collectedWalletTopUpsKES = 0;
+      let collectedTopUpsThisMonthKES = 0;
+      let collectedTopUpsLastMonthKES = 0;
       let pendingWalletTopUpsCount = 0;
+
       topUpsSnap.forEach((doc) => {
         const t = doc.data() || {};
-        if (t.status === 'approved') collectedWalletTopUpsKES += Number(t.amountKES || 0);
-        else if (t.status === 'pending') pendingWalletTopUpsCount += 1;
+        const amt = Number(t.amountKES || 0);
+        if (t.status === 'approved') {
+          collectedWalletTopUpsKES += amt;
+          const dt = toDateSafe(t.approvedAt || t.createdAt);
+          if (dt) {
+            const mk = getNairobiDateStr(dt).slice(0, 7);
+            if (mk === currentMonthKey) collectedTopUpsThisMonthKES += amt;
+            else if (mk === prevMonthKey) collectedTopUpsLastMonthKES += amt;
+          }
+        } else if (t.status === 'pending') {
+          pendingWalletTopUpsCount += 1;
+        }
       });
+
+      const totalCashCollectedKES = collectedAnnualKES + collectedWalletTopUpsKES;
+      const collectedThisMonthKES = collectedAnnualThisMonthKES + collectedTopUpsThisMonthKES;
+      const collectedLastMonthKES = collectedAnnualLastMonthKES + collectedTopUpsLastMonthKES;
 
       let totalWalletBalanceKES = 0;
       let smsSentThisMonth = 0;
-      const currentMonthKey = getNairobiDateStr(now).slice(0, 7);
       walletsSnap.forEach((doc) => {
         const w = doc.data() || {};
         totalWalletBalanceKES += Number(w.balanceKES || 0);
@@ -882,7 +942,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         }
       });
 
-      // 3. Bookings Funnel
+      // 3. Bookings Funnel & per-entity counts
       const bookingsFunnel = {
         total: 0,
         pending: 0,
@@ -895,6 +955,8 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         totalEstimatedKES: 0,
         confirmedOrCompletedKES: 0
       };
+      const bookingsCountByEntity = new Map();
+
       bookingsSnap.forEach((doc) => {
         const b = doc.data() || {};
         const st = String(b.status || 'pending').toLowerCase();
@@ -907,6 +969,10 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         if (st === 'confirmed' || st === 'completed') {
           bookingsFunnel.confirmedOrCompletedKES += est;
         }
+        const bKey = b.targetType === 'business' || b.directoryId === '__business__'
+          ? `biz__${b.businessId || b.listingId}`
+          : `dir__${b.directoryId}__${b.listingId || b.listingSlug}`;
+        bookingsCountByEntity.set(bKey, (bookingsCountByEntity.get(bKey) || 0) + 1);
       });
       if (bookingsFunnel.total > 0) {
         bookingsFunnel.conversionRatePct = Math.round(((bookingsFunnel.confirmed + bookingsFunnel.completed) / bookingsFunnel.total) * 100);
@@ -967,9 +1033,19 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         }
       });
 
-      // Aggregate traffic into top businesses, directories, towns, niches, workers
       const topBusinesses = [];
       const topDirectories = [];
+      const underperformingPages = [];
+      let zeroViewPagesCount = 0;
+
+      const claimedVsUnclaimed = {
+        claimedPages: 0,
+        claimedViewsPeriod: 0,
+        claimedLeadsPeriod: 0,
+        unclaimedPages: 0,
+        unclaimedViewsPeriod: 0,
+        unclaimedLeadsPeriod: 0
+      };
 
       entityMetaMap.forEach((meta, eKey) => {
         const pM = entityPeriodMap.get(eKey) || emptyMetrics();
@@ -984,16 +1060,36 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
             allTime: aM
           });
         } else if (meta.entityType === 'listing' || meta.entityType === 'business') {
-          topBusinesses.push({
+          const itemObj = {
             entityKey: eKey,
             entityType: meta.entityType,
             name: meta.name,
             nicheDisplay: meta.nicheDisplay,
             locationDisplay: meta.locationDisplay,
             url: meta.url,
+            verified: meta.verified,
+            standingStatus: meta.standingStatus,
+            healthScore: meta.healthScore,
+            bookingsCount: bookingsCountByEntity.get(eKey) || 0,
             period: pM,
             allTime: aM
-          });
+          };
+          topBusinesses.push(itemObj);
+
+          if (meta.verified) {
+            claimedVsUnclaimed.claimedPages += 1;
+            claimedVsUnclaimed.claimedViewsPeriod += pM.views;
+            claimedVsUnclaimed.claimedLeadsPeriod += pM.leads;
+          } else {
+            claimedVsUnclaimed.unclaimedPages += 1;
+            claimedVsUnclaimed.unclaimedViewsPeriod += pM.views;
+            claimedVsUnclaimed.unclaimedLeadsPeriod += pM.leads;
+          }
+
+          if (meta.published && aM.views === 0) {
+            zeroViewPagesCount += 1;
+            underperformingPages.push(itemObj);
+          }
 
           const nKey = meta.nicheSlug || meta.nicheDisplay;
           if (nKey && nicheAgg.has(nKey)) {
@@ -1017,6 +1113,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
 
       topBusinesses.sort((a, b) => (b.period.leads - a.period.leads) || (b.period.views - a.period.views) || (b.allTime.views - a.allTime.views));
       topDirectories.sort((a, b) => (b.period.views - a.period.views) || (b.allTime.views - a.allTime.views));
+      underperformingPages.sort((a, b) => (a.healthScore - b.healthScore));
 
       const topTowns = Array.from(townAgg.values()).sort((a, b) => (b.views - a.views) || (b.listings - a.listings)).slice(0, 10);
       const topNiches = Array.from(nicheAgg.values()).sort((a, b) => (b.views - a.views) || (b.listings - a.listings)).slice(0, 10);
@@ -1026,13 +1123,12 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           claimRatePct: w.pagesCreated > 0 ? Math.round((w.claimedCount / w.pagesCreated) * 100) : 0,
           paidRatePct: w.pagesCreated > 0 ? Math.round((w.paidCount / w.pagesCreated) * 100) : 0
         }))
-        .sort((a, b) => (b.paidCount - a.paidCount) || (b.claimedCount - a.claimedCount) || (b.pagesCreated - a.pagesCreated));
+        .sort((a, b) => (b.paidCount - a.paidCount) || (b.claimedCount - a.claimedCount) || (b.leads - a.leads) || (b.pagesCreated - a.pagesCreated));
 
       // 6. Compute System Health Score (0-100)
       const healthChecks = [];
       let healthScore = 0;
 
-      // Build clean
       if (!buildStatus.dirty) {
         healthScore += 15;
         healthChecks.push({ label: 'Site Build Synced', ok: true, detail: 'All published changes deployed', actionTab: 'build' });
@@ -1086,7 +1182,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         healthScore += 10;
         healthChecks.push({ label: 'Visitor Tracking Active', ok: true, detail: `${periodMetrics.views} views & ${periodMetrics.leads} leads in last ${days}d`, actionTab: 'analytics' });
       } else {
-        healthChecks.push({ label: 'Awaiting Visitor Traffic Data', ok: false, detail: '0 tracked views in period (deploy Phase 5B tracking on public site)', actionTab: 'analytics' });
+        healthChecks.push({ label: 'Awaiting Visitor Traffic Data', ok: false, detail: '0 tracked views yet (visits on kedirectory.co.ke will populate this)', actionTab: 'analytics' });
       }
 
       if (bookingsFunnel.pending <= 5) {
@@ -1131,16 +1227,27 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           activeTrialCount,
           renewalDueCount,
           lockedCount,
-          bookingsEnabledCount
+          bookingsEnabledCount,
+          avgPageHealthScore,
+          zeroViewPagesCount
         },
         revenue: {
+          totalCashCollectedKES,
+          collectedThisMonthKES,
+          collectedLastMonthKES,
           collectedAnnualKES,
+          collectedAnnualThisMonthKES,
+          collectedAnnualLastMonthKES,
           approvedPaymentsCount,
           pendingPaymentsCount,
           pendingPaymentsKES,
           potentialAnnualKES,
           activePayingAnnualKES,
+          upcomingRenewal30dCount,
+          upcomingRenewal30dKES,
           collectedWalletTopUpsKES,
+          collectedTopUpsThisMonthKES,
+          collectedTopUpsLastMonthKES,
           pendingWalletTopUpsCount,
           totalWalletBalanceKES,
           smsSentThisMonth
@@ -1157,11 +1264,13 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           periodDays: days,
           period: { ...periodMetrics, leadConversionPct: periodLeadConversionPct },
           allTime: allTimeMetrics,
+          claimedVsUnclaimed,
           dailySeries: Array.from(dailyMap.values())
         },
         breakdowns: {
-          topBusinesses: topBusinesses.slice(0, 10),
+          topBusinesses: topBusinesses.slice(0, 25),
           topDirectories: topDirectories.slice(0, 10),
+          underperformingPages: underperformingPages.slice(0, 10),
           topTowns,
           topNiches,
           workerLeaderboard
@@ -1265,7 +1374,6 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         if (daySlot) addMetrics(daySlot, d);
       });
 
-      // Bookings summary for this owner
       const bookingsSummary = {
         total: 0,
         pending: 0,
@@ -1296,7 +1404,6 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         bookingsByTarget.set(tKey, (bookingsByTarget.get(tKey) || 0) + 1);
       });
 
-      // Wallet summary
       const walletData = walletDoc.exists ? (walletDoc.data() || {}) : {};
       const balanceKES = Number(walletData.balanceKES || 0);
       const smsPriceKES = Number(walletData.smsPriceKES || 1) > 0 ? Number(walletData.smsPriceKES || 1) : 1;
@@ -1306,7 +1413,6 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         : 0;
       const estSmsLeft = Math.floor(balanceKES / smsPriceKES);
 
-      // Build per-business cards & overview totals
       const totalPeriod = emptyMetrics();
       const totalAllTime = emptyMetrics();
       let healthSum = 0;
@@ -1410,7 +1516,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
   });
 
   // =========================================================================
-  // 4. WORKER / EMPLOYEE: WORK HEALTH & PITCH ANALYTICS
+  // 4. WORKER / EMPLOYEE: WORK HEALTH & PITCH ANALYTICS (INCLUDES POST-CLAIM PERFORMANCE)
   // =========================================================================
   const workerGetAnalytics = functions.runWith({ timeoutSeconds: 120, memory: '256MB' }).https.onCall(async (data, context) => {
     const worker = await requireActiveWorker(context);
@@ -1525,6 +1631,13 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
       let createdLast7d = 0;
       let createdLast30d = 0;
 
+      let claimedViewsAllTime = 0;
+      let claimedLeadsAllTime = 0;
+      let unclaimedViewsAllTime = 0;
+      let unclaimedLeadsAllTime = 0;
+      let bestPageName = '';
+      let bestPageViews = 0;
+
       const totalPeriod = emptyMetrics();
       const totalAllTime = emptyMetrics();
 
@@ -1563,6 +1676,19 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
         addMetrics(totalPeriod, pM);
         addMetrics(totalAllTime, aM);
 
+        if (claimed) {
+          claimedViewsAllTime += aM.views;
+          claimedLeadsAllTime += aM.leads;
+        } else {
+          unclaimedViewsAllTime += aM.views;
+          unclaimedLeadsAllTime += aM.leads;
+        }
+
+        if (aM.views > bestPageViews) {
+          bestPageViews = aM.views;
+          bestPageName = ent.name;
+        }
+
         // Zero sensitive owner/financial fields leaked
         return {
           entityKey: ent.entityKey,
@@ -1579,6 +1705,7 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           claimed,
           paid,
           standingStatus: standingLabel,
+          daysRemaining: claimed ? standing.daysRemaining : null,
           liveOnSite: ent.liveOnSite,
           qualityScore: health.score,
           qualityGrade: health.grade,
@@ -1620,8 +1747,17 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
           totalCallsPeriod: totalPeriod.callClicks,
           totalWhatsappPeriod: totalPeriod.whatsappClicks,
           totalMapsPeriod: totalPeriod.mapClicks,
+          totalBookClicksPeriod: totalPeriod.bookClicks,
+          totalChatOpensPeriod: totalPeriod.chatOpens,
+          totalBookingsPeriod: totalPeriod.bookingsSubmitted,
           totalViewsAllTime: totalAllTime.views,
-          totalLeadsAllTime: totalAllTime.leads
+          totalLeadsAllTime: totalAllTime.leads,
+          claimedViewsAllTime,
+          claimedLeadsAllTime,
+          unclaimedViewsAllTime,
+          unclaimedLeadsAllTime,
+          bestPageName,
+          bestPageViews
         },
         dailySeries: Array.from(dailyMap.values()),
         pages

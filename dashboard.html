@@ -288,6 +288,7 @@
       <button id="navBookings" onclick="navigateTo('bookings')">Bookings</button>
       <button id="navWallets" onclick="navigateTo('wallets')">SMS Wallets</button>
       <button id="navWorkers" onclick="navigateTo('workers')">Workers</button>
+      <button id="navAnalytics" onclick="navigateTo('analytics')">📊 Analytics</button>
       <button id="navBuild" onclick="navigateTo('build')">Build Status</button>
     </nav>
   </header>
@@ -357,6 +358,7 @@
   <script src="js/wallet.js"></script>
   <script src="js/bookings.js"></script>
   <script src="js/workers.js"></script>
+  <script src="js/analytics.js"></script>
 
   <script>
     // Navigation state management
@@ -391,6 +393,7 @@
         bookings: 'navBookings',
         wallets: 'navWallets',
         workers: 'navWorkers',
+        analytics: 'navAnalytics',
         build: 'navBuild'
       };
       Object.keys(navIds).forEach((key) => {
@@ -409,7 +412,7 @@
       const raw = String(tab || '').trim().toLowerCase();
       if (raw === 'wallet') return 'wallets';
       if (raw === 'overview') return 'directories';
-      if (['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'build'].includes(raw)) {
+      if (['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'analytics', 'build'].includes(raw)) {
         return raw;
       }
       return 'directories';
@@ -423,6 +426,7 @@
       else if (view === 'bookings') loadBookingsTab();
       else if (view === 'wallets') loadWalletsTab();
       else if (view === 'workers' && typeof loadWorkersTab === 'function') loadWorkersTab();
+      else if (view === 'analytics' && typeof loadAnalyticsTab === 'function') loadAnalyticsTab();
       else if (view === 'build') loadBuildStatus();
     }
 
@@ -781,9 +785,13 @@
     window.alertWhatsAppOwner = alertWhatsAppOwner;
     window.saveAdminAlertSettings = saveAdminAlertSettings;
 
-    document.addEventListener('DOMContentLoaded', () => { 
-      loadDirectoryList(); 
-      history.replaceState({ view: 'directories' }, '', '#directories');
+    document.addEventListener('DOMContentLoaded', () => {
+      const initialHash = normalizeAdminTabName(window.location.hash.replace('#', ''));
+      currentView = initialHash;
+      viewHistory = [initialHash];
+      setActiveNav(initialHash);
+      renderView(initialHash);
+      history.replaceState({ view: initialHash }, '', '#' + initialHash);
       updateBackButton();
 
       if (typeof firebase !== 'undefined' && firebase.auth) {

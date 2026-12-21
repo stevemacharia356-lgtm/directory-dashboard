@@ -173,7 +173,6 @@ async function resolveGoogleMapLinkInput(urlInputId, latInputId, lngInputId, nam
     return;
   }
 
-  // Fast path: direct extraction in browser (instant, $0 cost)
   const local = extractCoordsFromMapsUrl(rawUrl);
   if (local) {
     if (latEl) latEl.value = local.lat;
@@ -184,7 +183,6 @@ async function resolveGoogleMapLinkInput(urlInputId, latInputId, lngInputId, nam
     return;
   }
 
-  // Server path: resolve short link (maps.app.goo.gl)
   const origText = btnEl ? btnEl.textContent : '';
   if (btnEl) {
     btnEl.disabled = true;
@@ -375,6 +373,7 @@ function goBackView() {
   else if (previousView === 'bookings' && typeof loadBookingsTab === 'function') loadBookingsTab();
   else if (previousView === 'wallets' && typeof loadWalletsTab === 'function') loadWalletsTab();
   else if (previousView === 'workers' && typeof loadWorkersTab === 'function') loadWorkersTab();
+  else if (previousView === 'analytics' && typeof loadAnalyticsTab === 'function') loadAnalyticsTab();
   else if (previousView === 'build' && typeof loadBuildStatus === 'function') loadBuildStatus();
 
   updateNavButtons(previousView);
@@ -382,7 +381,7 @@ function goBackView() {
 }
 
 function updateNavButtons(activeView) {
-  const views = ['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'build'];
+  const views = ['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'analytics', 'build'];
   views.forEach(v => {
     const capitalized = v.charAt(0).toUpperCase() + v.slice(1);
     const btn = document.getElementById('nav' + capitalized);
@@ -414,6 +413,7 @@ window.addEventListener('popstate', function(e) {
     else if (view === 'bookings' && typeof loadBookingsTab === 'function') loadBookingsTab();
     else if (view === 'wallets' && typeof loadWalletsTab === 'function') loadWalletsTab();
     else if (view === 'workers' && typeof loadWorkersTab === 'function') loadWorkersTab();
+    else if (view === 'analytics' && typeof loadAnalyticsTab === 'function') loadAnalyticsTab();
     else if (view === 'build' && typeof loadBuildStatus === 'function') loadBuildStatus();
 
     updateNavButtons(view);
@@ -431,7 +431,7 @@ document.addEventListener('DOMContentLoaded', function() {
   navHistory = ['directories'];
   currentNavView = 'directories';
   const hash = window.location.hash.replace('#', '');
-  if (hash && ['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'build'].includes(hash)) {
+  if (hash && ['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'analytics', 'build'].includes(hash)) {
     navHistory = [hash];
     currentNavView = hash;
     updateNavButtons(hash);
