@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V5.0 (PHASE 5 COMPLETE + BULLETPROOF MATCHING & GEO FIX)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V5.1 (PHASE 5 COMPLETE + BULLETPROOF MATCHING, GEO & HYBRID AI URL FIX)
 
 PROJECT OVERVIEW
 Vanilla JS mobile-friendly Admin Dashboard and Firebase Cloud Functions backend for managing Kedirectory directory listings, standalone business pages, self-created business submissions, marketing-worker pages, ownership claims, annual subscriptions, customer bookings, SMS wallets, automated lifecycle/M-Pesa/Admin SMS alerts, Hybrid AI Search Brain, and Ecosystem Analytics & Page Health. Connects to the same Firebase project (`directory-engine-7a41f`) as the Owner Dashboard (`owners.kedirectory.co.ke`), Worker App (`employee.kedirectory.co.ke`), and the Public Astro SSG Engine (`kedirectory.co.ke`).
@@ -34,7 +34,7 @@ FIRESTORE DATA MODEL & COLLECTIONS (24 COLLECTIONS)
 2. `businesses/{businessId}` — Standalone business page doc (`id`, `slug`, `routeType: 'niche_location'|undefined`, `routeDirectory`, `name`, `category`, `nicheSlug`, `nicheDisplay`, `tagline`, `summary`, `description`, `location`, `locationDisplay`, `locationSlug`, `county`, `phone`, `phoneDisplay`, `whatsapp`, `email`, `website`, `socialLinks`, `services`, `nicheSpecific`, `hours`, `openingHours`, `directions`, `coordinates`, `thumbnail`, `thumbnailAlt`, `thumbnailStatus`, `heroImage`, `heroImageAlt`, `gallery`, `faqs`, `blog`, `ownerStory`, `ownerStoryRaw`, `ownerStoryCleanedAt`, `status`, `ownerUid`, `ownerEmail`, `verified`, `bookingsEnabled`, `bookingItems`, `bookingPageIntro`, `bookingPaymentConfig`, `bookingRulesConfig`, `actionsLocked`, `actionsUnlockedUntil`, `trialStartedAt`, `trialEndsAt`, `aiUpdateCount`, `aiUpdateResetAt`, `workerAiUpdateCount`, `annualPriceKES`, `directoryPosition`, `paymentHistory`, `draft`, `source`, `submissionId`, `createdByWorkerUid`, `workerSource`, `trial3dNoticeSent`, `renewal7dNoticeSent`, `expiredNoticeSent`, `createdAt`, `lastEditedAt`).
 3. `nicheFields/{nicheSlug}` — Firestore-first niche blueprints (`nicheSlug`, `nicheName`, `fields` with `fieldName`, `nicheSpecificKey`, `label`, `inputType`, `required`, `options`, `layout: { directoryCard, listingPage }`, `galleryCategories`, `bookingFormFields`, `bookingCatalogTemplate`, `validatorWarnings`, `createdByWorkerUid`, `workerSource`, `createdAt`, `updatedAt`).
 4. `system/{documentId}` — System metadata docs:
-   - `system/directory_overview` — Pre-computed town/category map (`compactPromptSummary`, `locations`, `niches`, `directoryLinks`) cached in Cloud Function RAM for 5 minutes.
+   - `system/directory_overview` — Pre-computed town/category map (`compactPromptSummary`, `locations`, `niches`, `directoryLinks`, `businessLinks`) cached in Cloud Function RAM for 5 minutes.
    - `system/semantic_index` — Index rebuild status metadata (`mode`, `lastUpdated`, `totalDirectories`, `listingsIndexed`, `businessesIndexed`).
    - `system/build_status` — Dirty-flag & publish truth tracker (`dirty`, `lastDirtyAt`, `lastDirtyReason`, `lastDeployedAt`, `lastManualDispatchAtMs`, `lastManualDispatchAt`, `lastDispatchBy`).
 5. `searchIndex/{docId}` — Pre-computed hybrid search docs (`dir_{dir}__{listing}` and `biz_{bizId}`) containing `entityType`, `sourceId`, `directorySlug`, `listingId`, `slug`, `name`, `url` (`/{dir}/{slug}/`, `/{routeDirectory}/{slug}/`, or `/business/{slug}/`), `directoryUrl`, `nicheSlug`, `nicheDisplay`, `locationSlug`, `locationDisplay`, `county`, `locationAliases`, `minPriceKES`, `maxPriceKES`, `priceCategory`, `bookingsEnabled`, `verified`, `isGated`, `directoryPosition`, `phone`, `phoneDisplay`, `whatsapp`, `topBookingItems`, `searchTokens`, `factSheet`, `embeddingHash`, native Firestore `FieldValue.vector(768)` `embedding`, `updatedAt`.
@@ -57,6 +57,12 @@ FIRESTORE DATA MODEL & COLLECTIONS (24 COLLECTIONS)
 22. `workerRateLimits/{limitId}` — Server-only anti-spam worker rate-limit docs (`windowStartMs`, `count`, `newNichesCount`, `lastCreatedAtMs`, `lastDispatchAtMs`, `updatedAt`).
 23. `analyticsTotals/{entityKey}` — Pre-aggregated all-time traffic & lead counters (`dir__{dirId}__{listingId}`, `biz__{bizId}`, `hub__{dirId}`, `site__home`, `site__global`; fields: `entityKey`, `entityType`, `directoryId`, `listingId`, `businessId`, `slug`, `name`, `nicheSlug`, `nicheDisplay`, `locationSlug`, `locationDisplay`, `ownerUid`, `createdByWorkerUid`, `views`, `callClicks`, `whatsappClicks`, `mapClicks`, `websiteClicks`, `bookClicks`, `chatOpens`, `chatMessages`, `bookingsSubmitted`, `lastEventAt`, `updatedAt`). Server-only (`allow read, write: if false`).
 24. `analyticsDaily/{YYYY-MM-DD__{entityKey}}` — Daily EAT (`Africa/Nairobi`) pre-aggregated counters plus `${YYYY-MM-DD}__SITE` global daily rollup (`date`, `month`, `entityKey`, `entityType`, `directoryId`, `listingId`, `businessId`, `ownerUid`, `createdByWorkerUid`, `views`, `callClicks`, `whatsappClicks`, `mapClicks`, `websiteClicks`, `bookClicks`, `chatOpens`, `chatMessages`, `bookingsSubmitted`, `updatedAt`). Indexed by `(entityKey ASC, date ASC)`. Server-only (`allow read, write: if false`).
+
+HYBRID AI SEARCH, OVERVIEW & URL ROUTING (V5.1)
+Module: `functions/hybrid-search.js`
+- **`rebuildDirectoryOverview()` Coverage & Standalone URLs:** Indexes BOTH `directoryLinks` (`Active Directories`, top 100) AND `businessLinks` (`Standalone Business Pages`, top 100) into `system/directory_overview` (`compactPromptSummary` with up to 60 towns & 80 categories) so standalone `niche_location` and `/business/` URLs are always visible to Homepage AI.
+- **Query Rewriter & Intent Gate (`rewriteUserQuery`, `shouldClarifyBeforeSearch`):** Supplies up to 60 towns and 80 niches (preserving count-1 niches) to the Query Rewriter, and prevents `"is there [service] in [town]"` queries from short-circuiting to `answerWithoutSearchReads` whenever a town + category/search term is present.
+- **Anti-Crowding Keyword Arm (`runKeywordArm`):** Strips matched town and `LOCATION_ALIASES` tokens out of the `searchTokens` `array-contains-any` query (limit 30) while running `locationSlug` queries in parallel (limit 50), so high-density towns never crowd out service-specific matches. `STOP_WORDS` filters `'provider'`, and `SYNONYM_GROUPS` includes signage/branding/printing terms (`signage`, `sign`, `signs`, `signboard`, `signboards`, `branding`, `banner`, `banners`, `3d`, `2d`, `lightbox`, `neon`, `fabrication`, `engraving`, `stickers`).
 
 BULLETPROOF BRAIN MATCHER & UNIFIED SELF-CREATION (V5.0)
 Module: `functions/self-creation.js`
@@ -233,7 +239,7 @@ directory-dashboard/
 ├── css/styles.css — Responsive dashboard styles (desktop & horizontally scrollable mobile pill nav, overflow-x: clip, clean sub-tabs, and `.an-*` mobile/desktop Analytics & SVG Chart styles)
 ├── js/ — `firebase-config.js`, `auth.js`, `utils.js` (Google Maps Link extractor supporting raw coordinates and dropped pins, ~200 Kenya town→county lookup, 1-tap WhatsApp outreach, Smart Auto-Fill modal, 9-tab navigation helpers), `form-engine.js`, `image-upload.js`, `directories.js`, `listings.js` (default `annualPriceKES: 2000`), `business.js`, `publish.js`, `claims.js` (default `annualPriceKES: 2000`), `payments.js` (`2000` fallback & placeholder), `bookings.js`, `wallet.js`, `workers.js`, `analytics.js` (System Health, Money Collected, SVG Traffic Chart, Page Performance & Employee Leaderboard)
 ├── functions/index.js — 25 Core Cloud Functions + 2 Hybrid Search triggers + wires all modules (`DEFAULT_ANNUAL_PRICE_KES = 2000`)
-├── functions/hybrid-search.js — Pre-computed Hybrid Search Index, 5-provider AI task router, Query Rewriter, Zero-Read Intent Gate & RRF Fusion
+├── functions/hybrid-search.js — Pre-computed Hybrid Search Index (`directoryLinks` + `businessLinks` in `compactPromptSummary`), 5-provider AI task router, Query Rewriter (60 towns / 80 niches), Zero-Read Intent Gate (`"is there [service] in [town]"` search safeguard), signage synonyms, and anti-crowding Keyword Arm + RRF Fusion
 ├── functions/booking-wallet.js — 14 Booking, Visual Catalog, Direct Payments, Rules, 30-Day Tracker, Wallet, Statement & Multi-Provider SMS Cloud Functions (untouched)
 ├── functions/self-creation.js — 5 Self-Creation, Live Duplicate Detection, Bulletproof Brain Matcher (`STRICT_AUTO_MATCH_THRESHOLD = 90`) & Admin Approval Cloud Functions (`DEFAULT_ANNUAL_PRICE_KES = 2000`)
 ├── functions/utils-geo.js — `resolveMapLink` (anti-Iowa data center fallback guard, dropped pin parser), ~200 Kenya Town→County lookup, SSRF-safe webpage fetcher
@@ -247,7 +253,7 @@ directory-dashboard/
 ├── firestore.rules — Hardened security rules (24 collections)
 ├── firestore.indexes.json — 4 Firestore Vector Indexes (`768` dims, `flat`) on `searchIndex` + 5 Composite Indexes
 ├── storage.rules — Admin-only write Storage rules
-└── DASHBOARD-KNOWLEDGE.md — This file (V5.0)
+└── DASHBOARD-KNOWLEDGE.md — This file (V5.1)
 
 OPERATIONAL NOTES
 - Deploy timeout on flaky/IPv6 networks: run `set NODE_OPTIONS=--dns-result-order=ipv4first` before deploying.
