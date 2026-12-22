@@ -12,7 +12,7 @@ const STOP_WORDS = new Set([
   'our', 'please', 'tell', 'that', 'the', 'their', 'them', 'there', 'they',
   'this', 'to', 'us', 'want', 'was', 'we', 'what', 'where', 'which', 'who',
   'with', 'you', 'your', 'any', 'can', 'do', 'does', 'get', 'find', 'looking',
-  'need', 'show', 'give', 'best', 'good', 'nice', 'great', 'kenya'
+  'need', 'show', 'give', 'best', 'good', 'nice', 'great', 'kenya', 'provider'
 ]);
 
 const SYNONYM_GROUPS = [
@@ -27,6 +27,7 @@ const SYNONYM_GROUPS = [
   ['gym', 'fitness', 'workout', 'weights', 'training', 'sports'],
   ['club', 'nightclub', 'bar', 'lounge', 'pub', 'drinks', 'entertainment'],
   ['garage', 'mechanic', 'auto', 'car', 'repair', 'carwash', 'wash', 'spare', 'spares'],
+  ['signage', 'sign', 'signs', 'signboard', 'signboards', 'branding', 'banner', 'banners', '3d', '2d', 'lightbox', 'neon', 'fabrication', 'engraving', 'stickers'],
   ['budget', 'cheap', 'affordable', 'nafuu', 'low', 'inexpensive', 'economical', 'fair'],
   ['luxury', 'premium', 'executive', 'upscale', 'vip', 'high', 'class'],
   ['wifi', 'internet', 'wi', 'fi', 'hotspot'],
@@ -871,6 +872,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     const locationMap = new Map();
     const nicheMap = new Map();
     const directoryLinks = [];
+    const businessLinks = [];
     let totalListings = 0;
     let totalBusinesses = 0;
 
@@ -915,11 +917,26 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     bizSnap.forEach(doc => {
       const b = doc.data();
+      if (!b || !b.name) return;
       totalBusinesses += 1;
       const locName = String(b.locationDisplay || b.location || '').trim();
       const locSlug = slugify(locName);
       const nicheName = String(b.nicheDisplay || b.category || 'Local Business').trim();
       const nicheSlug = String(b.nicheSlug || slugify(nicheName)).trim();
+      const isNicheLoc = b.routeType === 'niche_location' && Boolean(b.routeDirectory);
+      const bizSlug = String(b.slug || doc.id).trim();
+      const url = isNicheLoc ? `/${b.routeDirectory}/${bizSlug}/` : `/business/${bizSlug}/`;
+
+      businessLinks.push({
+        id: doc.id,
+        slug: bizSlug,
+        name: String(b.name || '').trim(),
+        niche: nicheName,
+        nicheSlug,
+        location: locName,
+        locationSlug: locSlug,
+        url
+      });
 
       if (locSlug) {
         if (!locationMap.has(locSlug)) {
@@ -943,16 +960,22 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const niches = Array.from(nicheMap.values()).sort((a, b) => b.count - a.count);
 
-    const topDirLines = directoryLinks
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 25)
+    const topDirLines = [...directoryLinks]
+      .sort((a, b) => b.count - a.count || a.niche.localeCompare(b.niche))
+      .slice(0, 100)
       .map(d => `- ${d.niche} in ${d.location} (${d.count}): ${BASE_URL}${d.url}`);
+
+    const standaloneLines = [...businessLinks]
+      .sort((a, b) => a.location.localeCompare(b.location) || a.name.localeCompare(b.name))
+      .slice(0, 100)
+      .map(b => `- ${b.name} (${b.niche} in ${b.location}): ${BASE_URL}${b.url}`);
 
     const compactPromptSummary = [
       `Kedirectory Coverage: ${totalListings} directory listings across ${directoryLinks.length} directories + ${totalBusinesses} standalone business pages.`,
-      `Towns covered (${locations.length}): ${locations.slice(0, 30).map(l => `${l.name} (${l.count})`).join(', ')}`,
-      `Categories covered (${niches.length}): ${niches.slice(0, 25).map(n => `${n.name} (${n.count})`).join(', ')}`,
-      topDirLines.length ? `Top Directories:\n${topDirLines.join('\n')}` : ''
+      `Towns covered (${locations.length}): ${locations.slice(0, 60).map(l => `${l.name} (${l.count})`).join(', ')}`,
+      `Categories covered (${niches.length}): ${niches.slice(0, 80).map(n => `${n.name} (${n.count})`).join(', ')}`,
+      topDirLines.length ? `Active Directories:\n${topDirLines.join('\n')}` : '',
+      standaloneLines.length ? `Standalone Business Pages:\n${standaloneLines.join('\n')}` : ''
     ].filter(Boolean).join('\n');
 
     const overviewDoc = {
@@ -962,6 +985,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       locations,
       niches,
       directoryLinks: directoryLinks.slice(0, 200),
+      businessLinks: businessLinks.slice(0, 200),
       compactPromptSummary,
       lastUpdated: new Date().toISOString()
     };
@@ -1152,7 +1176,19 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       return false;
     }
 
-    if (rewritten.intentType === 'greeting_or_vague' || rewritten.intentType === 'overview') {
+    if (rewritten.intentType === 'greeting_or_vague') {
+      return true;
+    }
+
+    const overviewMetaWords = new Set(['town', 'towns', 'location', 'locations', 'county', 'counties', 'category', 'categories', 'listing', 'listings', 'business', 'businesses', 'directory', 'directories', 'cover', 'covered', 'kedirectory', 'available', 'many', 'total']);
+    const queryTokens = normalizeTextTokens(rawQuestion);
+    const locAliasSet = new Set(rewritten.location ? (LOCATION_ALIASES[rewritten.location] || [rewritten.location]).flatMap(a => normalizeTextTokens(a)) : []);
+    const hasSpecificSearchTerm = queryTokens.some(t => !overviewMetaWords.has(t) && !locAliasSet.has(t));
+
+    if (rewritten.intentType === 'overview') {
+      if (rewritten.location && (rewritten.niche || hasSpecificSearchTerm)) {
+        return false;
+      }
       return true;
     }
 
@@ -1166,6 +1202,9 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const locations = overview?.locations || [];
     if (rewritten.intentType === 'broad_needs_clarification') {
+      if (rewritten.location && (rewritten.niche || hasSpecificSearchTerm)) {
+        return false;
+      }
       if (rewritten.location) {
         const locObj = locations.find(l => l.slug === rewritten.location);
         if (locObj && locObj.count <= 12) return false;
@@ -1179,7 +1218,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     if (rewritten.niche && !rewritten.location && locations.length >= 3) {
       return true;
     }
-    if (rewritten.location && !rewritten.niche) {
+    if (rewritten.location && !rewritten.niche && !hasSpecificSearchTerm) {
       const locObj = locations.find(l => l.slug === rewritten.location);
       if (locObj && locObj.count > 12 && Array.isArray(locObj.niches) && locObj.niches.length >= 3) {
         return true;
@@ -1191,8 +1230,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
   async function rewriteUserQuery(question, history, overview) {
     const fallback = localFallbackRewrite(question, history, overview);
-    const knownLocations = (overview?.locations || []).slice(0, 35).map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
-    const knownNiches = (overview?.niches || []).slice(0, 35).map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
+    const knownLocations = (overview?.locations || []).slice(0, 60).map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
+    const knownNiches = (overview?.niches || []).slice(0, 80).map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
 
     const historyLines = Array.isArray(history) && history.length > 0
       ? history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
@@ -1210,9 +1249,9 @@ CURRENT MESSAGE: "${question}"
 RULES:
 1. Classify intentType:
    - "greeting_or_vague": pure greeting ("hi", "hello", "habari") or no town, no category, and no business name ("I need help").
-   - "overview": asking which towns/counties/categories Kedirectory covers, total counts, or how Kedirectory works.
-   - "broad_needs_clarification": user mentions a large city (e.g. Mombasa, Nairobi) with >12 listings without naming a neighborhood/estate/budget/amenity, OR asks for a category with NO town at all when many towns exist. (Do NOT use this if RECENT CHAT already asked a clarifying question!)
-   - "search": specific town/area + category, specific business name, budget, amenity, or follow-up question.
+   - "overview": ONLY when asking generally which towns/counties/categories Kedirectory covers, total site counts, or how Kedirectory works (e.g. "what towns do you cover?"). NEVER use "overview" when the user asks about a specific service, category, or business in a town!
+   - "broad_needs_clarification": user mentions ONLY a large city (e.g. Mombasa, Nairobi) with >12 listings and NO service/category/neighborhood/budget/amenity, OR asks for a category with NO town at all when many towns exist. (Do NOT use this if RECENT CHAT already asked a clarifying question!)
+   - "search": specific town/area + category/service (including "is there a [service] in [town]?" or "any [category] in [town]?"), specific business name, budget, amenity, or follow-up question.
 2. Set hasSpecificNameOrContact=true if user names a specific business or asks for phone/WhatsApp/booking of a specific place.
 3. Resolve follow-up pronouns ("their WhatsApp", "Mtwapa", "which has Wi-Fi?") using RECENT CHAT into a clear standaloneQuery.
 4. Fix spelling/mobile typos (e.g. "gethuse in hidi" -> "guesthouse in Hindi, Lamu County").
@@ -1283,7 +1322,7 @@ Return ONLY valid JSON:
 
     const prompt = `You are the Kedirectory Global Assistant, a warm, human-like Kenyan concierge.
 ${historyText}
-KEDIRECTORY COVERAGE MAP (ACTUAL ACTIVE DATA — DO NOT INVENT TOWNS OR CATEGORIES NOT LISTED HERE):
+KEDIRECTORY COVERAGE MAP (ACTUAL ACTIVE DATA — DO NOT INVENT TOWNS, CATEGORIES, OR URLS NOT LISTED HERE):
 ${overview.compactPromptSummary || ''}
 
 VISITOR MESSAGE: "${question}"
@@ -1292,9 +1331,9 @@ DETECTED INTENT: "${rewritten.intentType}" (${rewritten.standaloneQuery})
 INSTRUCTIONS:
 1. LANGUAGE & TONE: Understand English, Swahili, and Sheng naturally and mirror the visitor's warmth respectfully.
 2. If the visitor greeted you or was vague, welcome them warmly and ask what business/accommodation they need and in which town (mention 2-4 real active towns/categories from the Coverage Map).
-3. If the visitor asked which towns, counties, or categories you cover (or counts), organize the reply clearly with a short line + clean bullet rows ("• <a href="${BASE_URL}/...">Directory Name</a> — X listings").
+3. If the visitor asked which towns, counties, or categories you cover (or counts), organize the reply clearly with a short line + clean bullet rows using the exact URLs from Active Directories and Standalone Business Pages ("• <a href="${BASE_URL}/...">Name</a>").
 4. If the query is too broad, ask ONE short, helpful clarifying question (preferred area/neighborhood or budget in KES) referencing ONLY real towns/categories from the Coverage Map.
-5. NEVER invent listings, phone numbers, prices, or towns not in the Coverage Map. Never output raw markdown headings like ###.
+5. NEVER invent listings, phone numbers, prices, URLs, or towns not in the Coverage Map. Never output raw markdown headings like ###.
 6. LOCATION CLARITY: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya. ALWAYS write in English (or Swahili/Sheng if the visitor used Swahili/Sheng), never in the Hindi language.`;
 
     const answer = await callTaskAI('chat_reply', prompt, {
@@ -1370,16 +1409,26 @@ INSTRUCTIONS:
 
   async function runKeywordArm(rewritten) {
     const colRef = db.collection('searchIndex');
-    const tokens = Array.from(new Set([
+    const allTokens = Array.from(new Set([
       ...(rewritten.keywords || []),
       ...normalizeTextTokens(rewritten.standaloneQuery)
-    ])).slice(0, 25);
+    ])).slice(0, 30);
+
+    const locAliasSet = new Set(
+      rewritten.location
+        ? (LOCATION_ALIASES[rewritten.location] || [rewritten.location]).flatMap(a => normalizeTextTokens(a))
+        : []
+    );
+    const serviceTokens = rewritten.location
+      ? allTokens.filter(t => !locAliasSet.has(t))
+      : allTokens;
+    const tokenQueryList = (serviceTokens.length > 0 ? serviceTokens : allTokens).slice(0, 25);
 
     const tasks = [];
 
-    if (tokens.length > 0) {
+    if (tokenQueryList.length > 0) {
       tasks.push(
-        colRef.where('searchTokens', 'array-contains-any', tokens).limit(25).get()
+        colRef.where('searchTokens', 'array-contains-any', tokenQueryList).limit(30).get()
       );
     }
 
@@ -1388,16 +1437,17 @@ INSTRUCTIONS:
         colRef
           .where('locationSlug', '==', rewritten.location)
           .where('nicheSlug', '==', rewritten.niche)
-          .limit(20)
+          .limit(25)
           .get()
       );
-    } else if (rewritten.location) {
+    }
+    if (rewritten.location) {
       tasks.push(
-        colRef.where('locationSlug', '==', rewritten.location).limit(20).get()
+        colRef.where('locationSlug', '==', rewritten.location).limit(50).get()
       );
     } else if (rewritten.niche) {
       tasks.push(
-        colRef.where('nicheSlug', '==', rewritten.niche).limit(20).get()
+        colRef.where('nicheSlug', '==', rewritten.niche).limit(30).get()
       );
     }
 
@@ -1413,14 +1463,16 @@ INSTRUCTIONS:
       }
     }
 
-    const querySet = new Set(tokens);
+    const querySet = new Set(allTokens);
+    const serviceSet = new Set(tokenQueryList);
     const qLower = rewritten.standaloneQuery.toLowerCase();
 
     const scored = Array.from(byId.values()).map(doc => {
       const docTokens = Array.isArray(doc.searchTokens) ? doc.searchTokens : [];
       let overlap = 0;
       for (const t of docTokens) {
-        if (querySet.has(t)) overlap += 1;
+        if (serviceSet.has(t)) overlap += 2;
+        else if (querySet.has(t)) overlap += 1;
       }
       const nameLower = (doc.name || '').toLowerCase();
       if (nameLower && qLower.includes(nameLower)) overlap += 6;
@@ -1561,8 +1613,8 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
 2. SOURCE OF TRUTH: Answer using ONLY the facts provided above. NEVER invent phone numbers, prices, amenities, or URLs.
 3. ORGANIZED VISUAL OUTPUT:
    - Start with 1 short, clear direct sentence.
-   - When presenting 2 or more businesses or price options, put each one on its own clean bullet line starting with "• " (e.g., "• <a href="${BASE_URL}/...">Business Name</a> — from KES 2,500, Free Wi-Fi").
-   - Also link the matching directory where helpful (<a href="${BASE_URL}/.../">Browse all in ...</a>).
+   - When presenting 1 or more matching businesses, include a clickable link using its exact Page URL (e.g., "• <a href="${BASE_URL}/...">Business Name</a> — ...").
+   - Also link any matching directory from Page URL / Directory / Active Directories where helpful (<a href="${BASE_URL}/.../">Browse all in ...</a>).
    - Never output raw markdown headings like ###.
 4. CONTACTS & BOOKING (ACTIVE ONLY): If Status is "Active" and the visitor asks how to reach or book them, provide clickable links:
    - Phone: <a href="tel:...">...</a>
