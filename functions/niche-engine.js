@@ -1,4 +1,4 @@
-// Shared Niche Resolver, Generators & Artifact Validator (Admin + Worker + Self-Creation)
+// Shared Niche Resolver, Commerce Blueprint Generator & Artifact Validator (Admin + Worker + Self-Creation + Marketplace)
 
 const VALID_LISTING_SECTIONS = new Set([
   'hero',
@@ -12,6 +12,7 @@ const VALID_LISTING_SECTIONS = new Set([
 
 const ALLOWED_FIELD_TYPES = new Set(['text', 'number', 'dropdown', 'checkbox-group']);
 const ALLOWED_BOOKING_TYPES = new Set(['text', 'number', 'date', 'time', 'dropdown', 'textarea']);
+const ALLOWED_COMMERCE_MODES = new Set(['order', 'booking', 'both']);
 const EXCLUDED_PRICE_KEYWORDS = ['price', 'cost', 'rate', 'fee', 'pricing', 'tariff'];
 
 const CORE_5_GALLERY_CATEGORIES = {
@@ -25,6 +26,18 @@ const CORE_5_GALLERY_CATEGORIES = {
 const DEFAULT_BOOKING_FORM_FIELDS = [
   { fieldName: 'date', label: 'Preferred Date', inputType: 'date', required: true, options: [], min: null, max: null },
   { fieldName: 'time', label: 'Preferred Time', inputType: 'time', required: false, options: [], min: null, max: null }
+];
+
+const DEFAULT_ORDER_FORM_FIELDS = [
+  { fieldName: 'fulfillmentMethod', label: 'Pickup or Delivery', inputType: 'dropdown', required: true, options: ['Deliver to my location', 'Pickup at shop'], min: null, max: null },
+  { fieldName: 'deliveryArea', label: 'Delivery Area / Estate (if delivery)', inputType: 'text', required: false, options: [], min: null, max: null },
+  { fieldName: 'itemDetails', label: 'Size, Color or Brand Preference (optional)', inputType: 'text', required: false, options: [], min: null, max: null }
+];
+
+const DEFAULT_HYBRID_FORM_FIELDS = [
+  { fieldName: 'serviceOption', label: 'Order / Booking Type', inputType: 'dropdown', required: true, options: ['Delivery', 'Pickup / Takeaway', 'Visit / On-site Service'], min: null, max: null },
+  { fieldName: 'preferredDate', label: 'Preferred Date (optional)', inputType: 'date', required: false, options: [], min: null, max: null },
+  { fieldName: 'deliveryOrDetails', label: 'Delivery Area or Request Details', inputType: 'text', required: false, options: [], min: null, max: null }
 ];
 
 const DEFAULT_CATALOG_TEMPLATE = {
@@ -45,6 +58,27 @@ const DEFAULT_CATALOG_TEMPLATE = {
     'Please wait for our confirmation message before travelling.',
     'Notify us early if you need to reschedule or cancel.',
     'Payment can be made after confirmation or upon arrival.'
+  ]
+};
+
+const DEFAULT_ORDER_CATALOG_TEMPLATE = {
+  sectionTitle: 'Shop Products & Prices',
+  itemLabel: 'Product',
+  categories: ['Popular Items', 'Featured Products', 'Accessories & Extras'],
+  unitOptions: ['per piece', 'per pack', 'per kg', 'per bag', 'per set', 'per box'],
+  sampleItems: [
+    {
+      category: 'Popular Items',
+      name: 'Featured Store Item',
+      suggestedPriceKES: 1000,
+      priceUnit: 'per piece',
+      description: 'Quality stock available for shop pickup or local delivery.'
+    }
+  ],
+  suggestedRules: [
+    'Same-day pickup or local delivery arranged after confirmation.',
+    'Pay on delivery/pickup or directly via M-Pesa after we confirm stock.',
+    'Please inspect goods upon delivery or pickup.'
   ]
 };
 
@@ -148,15 +182,65 @@ function normalizeNicheMatchKey(raw) {
   if (!s) return '';
   if (CONSERVATIVE_ALIAS_MAP[s]) return CONSERVATIVE_ALIAS_MAP[s];
 
-  // Collapse hyphens and conservative trailing plural/gerund only for comparison
   let compact = s.replace(/-/g, '');
   if (CONSERVATIVE_ALIAS_MAP[compact]) return CONSERVATIVE_ALIAS_MAP[compact];
 
-  if (s.endsWith('washing')) return s.slice(0, -3); // car-washing -> car-wash
+  if (s.endsWith('washing')) return s.slice(0, -3);
   if (compact.endsWith('s') && compact.length > 4 && !compact.endsWith('ss')) {
     compact = compact.slice(0, -1);
   }
   return compact;
+}
+
+function inferCommerceModeHeuristic(nicheSlug, nicheName = '') {
+  const text = `${String(nicheSlug || '').replace(/-/g, ' ')} ${String(nicheName || '')}`.toLowerCase();
+
+  if (/\b(restaurant|restaurants|eatery|mgahawa|cafe|bakery|bakeries|cake|catering|choma|grill|kibanda|food|signage|signboard|printing|branding|tailor|tailoring|carpentry|welding|fabrication|florist|decor|events|laundry|dry clean|drycleaner|butchery)\b/i.test(text)) {
+    return 'both';
+  }
+
+  if (/\b(hardware|supermarket|minimart|mart|grocery|groceries|boutique|clothing|fashion|shoes|electronics|phone|computer|laptop|appliance|pharmacy|chemist|agrovet|furniture|cosmetics|bookshop|stationery|spare|parts|tyres|liquor|wines|spirits|shop|store|duka|wholesale|retail|supply|supplies|solar|cereals|timber|paint|water tank)\b/i.test(text)) {
+    return 'order';
+  }
+
+  return 'booking';
+}
+
+function buildCommerceLabels(mode) {
+  const cleanMode = ALLOWED_COMMERCE_MODES.has(mode) ? mode : 'booking';
+  if (cleanMode === 'order') {
+    return {
+      ctaLabel: 'Order Now',
+      sectionTitle: 'Shop Products & Prices',
+      itemNoun: 'Product',
+      actionVerb: 'Order'
+    };
+  }
+  if (cleanMode === 'both') {
+    return {
+      ctaLabel: 'Order / Book Now',
+      sectionTitle: 'Catalog, Menu & Booking',
+      itemNoun: 'Item / Service',
+      actionVerb: 'Order or Book'
+    };
+  }
+  return {
+    ctaLabel: 'Book Now',
+    sectionTitle: 'Services, Packages & Booking',
+    itemNoun: 'Service',
+    actionVerb: 'Book'
+  };
+}
+
+function getDefaultFormFieldsForMode(mode) {
+  if (mode === 'order') return DEFAULT_ORDER_FORM_FIELDS;
+  if (mode === 'both') return DEFAULT_HYBRID_FORM_FIELDS;
+  return DEFAULT_BOOKING_FORM_FIELDS;
+}
+
+function getDefaultCatalogTemplateForMode(mode) {
+  if (mode === 'order') return DEFAULT_ORDER_CATALOG_TEMPLATE;
+  return DEFAULT_CATALOG_TEMPLATE;
 }
 
 function cleanSingleField(rawField) {
@@ -164,7 +248,6 @@ function cleanSingleField(rawField) {
   const rawName = String(rawField.fieldName || rawField.nicheSpecificKey || rawField.label || '').trim();
   if (!rawName) return null;
 
-  // Preserve camelCase if already camelCase, else build camelCase
   let fieldName = rawName.replace(/[^a-zA-Z0-9_]/g, '');
   if (!fieldName) return null;
   if (/^[A-Z]/.test(fieldName)) {
@@ -222,6 +305,9 @@ function cleanBookingFieldsArray(rawFields) {
     let inputType = String(item.inputType || 'text').toLowerCase().trim();
     if (!ALLOWED_BOOKING_TYPES.has(inputType)) inputType = 'text';
     const label = String(item.label || rawName).trim().slice(0, 60);
+    if (/\b(date|check-?in|check-?out)\b/i.test(label) && inputType === 'text') inputType = 'date';
+    if (/\btime\b/i.test(label) && inputType === 'text') inputType = 'time';
+
     let options = Array.isArray(item.options) ? item.options.map(o => String(o || '').trim()).filter(Boolean).slice(0, 12) : [];
     if (inputType === 'dropdown' && options.length < 2) {
       inputType = 'text';
@@ -238,10 +324,53 @@ function cleanBookingFieldsArray(rawFields) {
       min: inputType === 'number' && item.min !== undefined && item.min !== null && !isNaN(Number(item.min)) ? Number(item.min) : null,
       max: inputType === 'number' && item.max !== undefined && item.max !== null && !isNaN(Number(item.max)) ? Number(item.max) : null
     });
-    if (out.length >= 6) break;
+    if (out.length >= 4) break;
   }
 
   return out.length > 0 ? out : null;
+}
+
+function cleanCatalogTemplateObj(raw, commerceMode = 'booking') {
+  const fallback = getDefaultCatalogTemplateForMode(commerceMode);
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+
+  const sectionTitle = String(raw.sectionTitle || fallback.sectionTitle).trim().slice(0, 60) || fallback.sectionTitle;
+  const itemLabel = String(raw.itemLabel || fallback.itemLabel).trim().slice(0, 40) || fallback.itemLabel;
+  const categories = Array.isArray(raw.categories)
+    ? raw.categories.map(c => String(c || '').trim().slice(0, 50)).filter(Boolean).slice(0, 8)
+    : [];
+  const unitOptions = Array.isArray(raw.unitOptions)
+    ? raw.unitOptions.map(u => String(u || '').trim().slice(0, 30)).filter(Boolean).slice(0, 8)
+    : [];
+
+  const sampleItems = [];
+  if (Array.isArray(raw.sampleItems)) {
+    for (const s of raw.sampleItems) {
+      if (!s || typeof s !== 'object') continue;
+      const name = String(s.name || '').trim().slice(0, 80);
+      if (!name) continue;
+      const category = String(s.category || categories[0] || 'General').trim().slice(0, 50);
+      const p = Number(s.suggestedPriceKES);
+      const suggestedPriceKES = Number.isFinite(p) && p >= 0 ? Math.round(p) : 500;
+      const priceUnit = String(s.priceUnit || unitOptions[0] || 'per item').trim().slice(0, 30);
+      const description = String(s.description || '').trim().slice(0, 180);
+      sampleItems.push({ category, name, suggestedPriceKES, priceUnit, description });
+      if (sampleItems.length >= 6) break;
+    }
+  }
+
+  const suggestedRules = Array.isArray(raw.suggestedRules)
+    ? raw.suggestedRules.map(r => String(r || '').trim().slice(0, 160)).filter(Boolean).slice(0, 6)
+    : [];
+
+  return {
+    sectionTitle,
+    itemLabel,
+    categories: categories.length > 0 ? categories : fallback.categories,
+    unitOptions: unitOptions.length > 0 ? unitOptions : fallback.unitOptions,
+    sampleItems: sampleItems.length > 0 ? sampleItems : fallback.sampleItems,
+    suggestedRules: suggestedRules.length > 0 ? suggestedRules : fallback.suggestedRules
+  };
 }
 
 // =========================================================================
@@ -295,7 +424,6 @@ function validateNicheArtifacts(nicheDoc) {
   if (!rawLayout) {
     errors.push('layout object is missing.');
   } else {
-    // Repair directoryCard
     if (Array.isArray(rawLayout.directoryCard)) {
       directoryCard = rawLayout.directoryCard.map(k => String(k || '').trim()).filter(Boolean);
     } else if (typeof rawLayout.directoryCard === 'string') {
@@ -314,7 +442,6 @@ function validateNicheArtifacts(nicheDoc) {
       warnings.push(`layout.directoryCard has ${directoryCard.length} keys (recommended <= 5).`);
     }
 
-    // Validate & repair listingPage
     if (!Array.isArray(rawLayout.listingPage) || rawLayout.listingPage.length === 0) {
       errors.push('layout.listingPage must be a non-empty array.');
     } else {
@@ -350,22 +477,34 @@ function validateNicheArtifacts(nicheDoc) {
     }
   }
 
-  // 3. Self-healing fallbacks for bookingFormFields, bookingCatalogTemplate, galleryCategories
+  // 3. Commerce mode + labels + self-healing fallbacks
+  const rawMode = String(nicheDoc.commerceMode || '').toLowerCase().trim();
+  const commerceMode = ALLOWED_COMMERCE_MODES.has(rawMode)
+    ? rawMode
+    : inferCommerceModeHeuristic(cleanSlug, nicheName);
+
+  const defaultLabels = buildCommerceLabels(commerceMode);
+  const commerceLabels = nicheDoc.commerceLabels && typeof nicheDoc.commerceLabels === 'object'
+    ? {
+        ctaLabel: String(nicheDoc.commerceLabels.ctaLabel || defaultLabels.ctaLabel).trim().slice(0, 30),
+        sectionTitle: String(nicheDoc.commerceLabels.sectionTitle || defaultLabels.sectionTitle).trim().slice(0, 60),
+        itemNoun: String(nicheDoc.commerceLabels.itemNoun || defaultLabels.itemNoun).trim().slice(0, 30),
+        actionVerb: String(nicheDoc.commerceLabels.actionVerb || defaultLabels.actionVerb).trim().slice(0, 30)
+      }
+    : defaultLabels;
+
   let bookingFormFields = cleanBookingFieldsArray(nicheDoc.bookingFormFields);
   if (!bookingFormFields) {
-    bookingFormFields = DEFAULT_BOOKING_FORM_FIELDS;
-    warnings.push('Substituted default bookingFormFields ([Preferred Date, Preferred Time]).');
-  } else if (bookingFormFields.length > 8) {
-    bookingFormFields = bookingFormFields.slice(0, 8);
-    warnings.push('Trimmed bookingFormFields to 8 items.');
+    bookingFormFields = getDefaultFormFieldsForMode(commerceMode);
+    warnings.push(`Substituted default ${commerceMode} checkout fields.`);
+  } else if (bookingFormFields.length > 6) {
+    bookingFormFields = bookingFormFields.slice(0, 6);
+    warnings.push('Trimmed bookingFormFields to 6 items.');
   }
 
-  let bookingCatalogTemplate = nicheDoc.bookingCatalogTemplate && typeof nicheDoc.bookingCatalogTemplate === 'object'
-    ? { ...DEFAULT_CATALOG_TEMPLATE, ...nicheDoc.bookingCatalogTemplate }
-    : { ...DEFAULT_CATALOG_TEMPLATE };
-  if (!bookingCatalogTemplate.sectionTitle || !String(bookingCatalogTemplate.sectionTitle).trim()) {
-    bookingCatalogTemplate.sectionTitle = DEFAULT_CATALOG_TEMPLATE.sectionTitle;
-    warnings.push('Substituted default bookingCatalogTemplate.sectionTitle.');
+  const bookingCatalogTemplate = cleanCatalogTemplateObj(nicheDoc.bookingCatalogTemplate, commerceMode);
+  if (!nicheDoc.bookingCatalogTemplate || !nicheDoc.bookingCatalogTemplate.sectionTitle) {
+    warnings.push('Substituted default bookingCatalogTemplate.');
   }
 
   let galleryCategories = Array.isArray(nicheDoc.galleryCategories)
@@ -382,6 +521,8 @@ function validateNicheArtifacts(nicheDoc) {
     ...nicheDoc,
     nicheSlug: cleanSlug,
     nicheName,
+    commerceMode,
+    commerceLabels,
     fields,
     layout: {
       directoryCard,
@@ -430,13 +571,11 @@ module.exports = function createNicheEngine({ functions, admin, callAI, onWorker
     const cleanSlug = slugify(raw);
     if (!cleanSlug) return null;
 
-    // 1. Direct exact document hit
     const directSnap = await db.collection('nicheFields').doc(cleanSlug).get();
     if (directSnap.exists) {
       return { id: directSnap.id, ...directSnap.data(), matchType: 'exact_slug' };
     }
 
-    // 2. Conservative match across existing nicheFields
     const allNiches = await listAllNichesCached();
     const targetNameLower = raw.toLowerCase().replace(/\s+/g, ' ');
     const targetKey = normalizeNicheMatchKey(raw);
@@ -540,50 +679,77 @@ Output ONLY valid JSON: {"directoryCard": ["thumbnail", "name", "priceCategory"]
     return layout;
   }
 
-  async function generateBookingArtifactsCore(displayName, fields) {
-    const prompt = `You are a UX architect creating booking form fields AND a catalog template for a "${displayName}" business in Kenya.
+  // =========================================================================
+  // INTELLIGENT PER-NICHE COMMERCE BLUEPRINT (ORDER vs BOOKING vs BOTH)
+  // Saved once in nicheFields/{nicheSlug} — never regenerated repeatedly.
+  // =========================================================================
+  async function generateBookingArtifactsCore(displayName, fields, cleanSlug = '') {
+    const heuristicMode = inferCommerceModeHeuristic(cleanSlug || displayName, displayName);
+
+    const prompt = `You are a Senior Kenyan Marketplace & Service UX Architect designing the customer checkout form AND shop/service catalog template for a "${displayName}" business in Kenya.
 
 PROFILE FIELDS (context only):
 ${JSON.stringify((fields || []).slice(0, 10))}
 
-Return ONLY one valid JSON object with two keys:
-1. "bookingFormFields": 2 to 4 essential customer booking questions (NEVER include name, phone, email, notes, price, payment, or "Other"-only dropdown; allowed inputType: "text", "number", "date", "time", "dropdown", "textarea").
-2. "bookingCatalogTemplate": { "sectionTitle": "max 5 words", "itemLabel": "e.g. Service / Room", "categories": [3-4 categories], "unitOptions": ["per service", "per day", ...], "sampleItems": [{"category":"...","name":"...","suggestedPriceKES":1000,"priceUnit":"...","description":"..."}], "suggestedRules": [3 short polite Kenyan booking rules] }
-3. LOCATION CLARITY: If the location name is "Hindi", it refers to the town of Hindi in Lamu County, Kenya. ALWAYS write in English, never in the Hindi language.`;
+Think carefully about how real Kenyans buy from or book a "${displayName}":
+1. "commerceMode": Classify strictly as ONE of:
+   - "order": physical retail / shop / pharmacy / hardware / boutique / electronics / agrovet / supplies where customers buy goods for pickup or delivery.
+   - "booking": service / hospitality / appointment / rental / stay (guesthouse, hotel, salon, barbershop, clinic, car wash, garage, school, gym) where customers book a time, date, or room.
+   - "both": hybrid businesses where customers both order items for delivery/pickup AND book tables, custom orders, or visits (restaurant, bakery, catering, nyama choma, signage & branding, tailoring, printing).
+2. "bookingFormFields": Generate ONLY 2 to 3 fast, high-converting customer questions natural for a "${displayName}" (NEVER include customer name, phone, email, notes, price, payment, or "Other"-only dropdowns; allowed inputType: "text", "number", "date", "time", "dropdown", "textarea"):
+   - For "order" niches: ask Pickup vs Delivery ("dropdown": ["Deliver to my location", "Pickup at shop"]) + Delivery Area / Estate ("text", optional) + Size/Color/Brand preference if relevant. NEVER ask for "Preferred Check-in Date" on hardware/retail!
+   - For "booking" niches: ask natural stay/appointment details (e.g., Check-in Date, Check-out Date, Guests for hotels/guesthouses; Preferred Date, Preferred Time for salons/clinics).
+   - For "both" niches: ask Order/Booking Type (e.g. ["Delivery", "Pickup / Takeaway", "Dine-in / Book Visit"]) + Delivery Area or Preferred Date/Time.
+3. "bookingCatalogTemplate":
+   - "sectionTitle": Natural customer heading (max 5 words, e.g. "Shop Hardware & Prices" for hardware, "Rooms, Meals & Booking" for guesthouse).
+   - "itemLabel": What one item is called ("Product", "Dish", "Room Type", "Service").
+   - "categories": 3 to 5 clear Kenyan buyer categories for this niche.
+   - "unitOptions": 4 to 6 real Kenyan units (e.g. ["per 50kg bag", "per piece", "per kg", "per meter"] for hardware; ["per night", "per plate"] for guesthouses).
+   - "sampleItems": 3 realistic Kenyan sample items with realistic KES prices, units, and brief helpful descriptions.
+   - "suggestedRules": 3 polite, practical Kenyan business rules (delivery/pickup, confirmation, M-Pesa/pay on arrival).
+4. LOCATION CLARITY: "Hindi" always refers to Hindi town in Lamu County, Kenya. Always write in English.
+
+Return ONLY one valid JSON object:
+{
+  "commerceMode": "${heuristicMode}",
+  "bookingFormFields": [
+    { "fieldName": "exampleField", "label": "Human Label", "inputType": "dropdown", "required": true, "options": ["Option 1", "Option 2"], "min": null, "max": null }
+  ],
+  "bookingCatalogTemplate": {
+    "sectionTitle": "...",
+    "itemLabel": "...",
+    "categories": ["..."],
+    "unitOptions": ["..."],
+    "sampleItems": [{"category": "...", "name": "...", "suggestedPriceKES": 1000, "priceUnit": "...", "description": "..."}],
+    "suggestedRules": ["...", "..."]
+  }
+}`;
 
     try {
       const text = await callAI(prompt, true, null, null, 'content_gen');
       const match = text.match(/\{[\s\S]*\}/);
       if (match) {
         const parsed = JSON.parse(match[0]);
-        const bf = cleanBookingFieldsArray(parsed.bookingFormFields) || DEFAULT_BOOKING_FORM_FIELDS;
-        const tpl = parsed.bookingCatalogTemplate && typeof parsed.bookingCatalogTemplate === 'object'
-          ? {
-              sectionTitle: String(parsed.bookingCatalogTemplate.sectionTitle || DEFAULT_CATALOG_TEMPLATE.sectionTitle).trim().slice(0, 60),
-              itemLabel: String(parsed.bookingCatalogTemplate.itemLabel || DEFAULT_CATALOG_TEMPLATE.itemLabel).trim().slice(0, 40),
-              categories: Array.isArray(parsed.bookingCatalogTemplate.categories) && parsed.bookingCatalogTemplate.categories.length > 0
-                ? parsed.bookingCatalogTemplate.categories.map(c => String(c).trim()).filter(Boolean).slice(0, 8)
-                : DEFAULT_CATALOG_TEMPLATE.categories,
-              unitOptions: Array.isArray(parsed.bookingCatalogTemplate.unitOptions) && parsed.bookingCatalogTemplate.unitOptions.length > 0
-                ? parsed.bookingCatalogTemplate.unitOptions.map(u => String(u).trim()).filter(Boolean).slice(0, 8)
-                : DEFAULT_CATALOG_TEMPLATE.unitOptions,
-              sampleItems: Array.isArray(parsed.bookingCatalogTemplate.sampleItems) && parsed.bookingCatalogTemplate.sampleItems.length > 0
-                ? parsed.bookingCatalogTemplate.sampleItems.slice(0, 4)
-                : DEFAULT_CATALOG_TEMPLATE.sampleItems,
-              suggestedRules: Array.isArray(parsed.bookingCatalogTemplate.suggestedRules) && parsed.bookingCatalogTemplate.suggestedRules.length > 0
-                ? parsed.bookingCatalogTemplate.suggestedRules.map(r => String(r).trim()).filter(Boolean).slice(0, 5)
-                : DEFAULT_CATALOG_TEMPLATE.suggestedRules
-            }
-          : DEFAULT_CATALOG_TEMPLATE;
-        return { bookingFormFields: bf, bookingCatalogTemplate: tpl };
+        const rawMode = String(parsed.commerceMode || '').toLowerCase().trim();
+        const commerceMode = ALLOWED_COMMERCE_MODES.has(rawMode) ? rawMode : heuristicMode;
+        const bf = cleanBookingFieldsArray(parsed.bookingFormFields) || getDefaultFormFieldsForMode(commerceMode);
+        const tpl = cleanCatalogTemplateObj(parsed.bookingCatalogTemplate, commerceMode);
+        return {
+          commerceMode,
+          commerceLabels: buildCommerceLabels(commerceMode),
+          bookingFormFields: bf,
+          bookingCatalogTemplate: tpl
+        };
       }
     } catch (err) {
       console.warn('[niche-engine] booking artifacts fallback:', err.message);
     }
 
     return {
-      bookingFormFields: DEFAULT_BOOKING_FORM_FIELDS,
-      bookingCatalogTemplate: DEFAULT_CATALOG_TEMPLATE
+      commerceMode: heuristicMode,
+      commerceLabels: buildCommerceLabels(heuristicMode),
+      bookingFormFields: getDefaultFormFieldsForMode(heuristicMode),
+      bookingCatalogTemplate: getDefaultCatalogTemplateForMode(heuristicMode)
     };
   }
 
@@ -608,6 +774,99 @@ Return ONLY one valid JSON object with two keys:
   }
 
   // =========================================================================
+  // ONE-TIME COMMERCE UPGRADE FOR EXISTING NICHES (NEVER REPEATS UNLESS FORCED)
+  // =========================================================================
+  async function ensureNicheCommerceBlueprint({ nicheSlug, nicheName = '', forceRegenerate = false }) {
+    const cleanSlug = slugify(nicheSlug || nicheName);
+    if (!cleanSlug) {
+      const mode = 'booking';
+      return {
+        commerceMode: mode,
+        commerceLabels: buildCommerceLabels(mode),
+        bookingFormFields: DEFAULT_BOOKING_FORM_FIELDS,
+        bookingCatalogTemplate: DEFAULT_CATALOG_TEMPLATE,
+        fromCache: true
+      };
+    }
+
+    const nicheRef = db.collection('nicheFields').doc(cleanSlug);
+    const snap = await nicheRef.get();
+    const existing = snap.exists ? snap.data() : null;
+
+    if (
+      existing &&
+      !forceRegenerate &&
+      ALLOWED_COMMERCE_MODES.has(existing.commerceMode) &&
+      existing.commerceLabels &&
+      existing.commerceUpgradedAt &&
+      Array.isArray(existing.bookingFormFields) &&
+      existing.bookingFormFields.length > 0 &&
+      existing.bookingCatalogTemplate &&
+      Array.isArray(existing.bookingCatalogTemplate.categories) &&
+      existing.bookingCatalogTemplate.categories.length > 0
+    ) {
+      return {
+        commerceMode: existing.commerceMode,
+        commerceLabels: existing.commerceLabels,
+        bookingFormFields: existing.bookingFormFields,
+        bookingCatalogTemplate: existing.bookingCatalogTemplate,
+        fromCache: true
+      };
+    }
+
+    const displayName = String(existing?.nicheName || nicheName || toTitleCase(cleanSlug.replace(/-/g, ' '))).trim();
+    const heuristicMode = inferCommerceModeHeuristic(cleanSlug, displayName);
+
+    // If niche already has good bookingFormFields + bookingCatalogTemplate AND is just missing commerceMode/commerceLabels
+    // (or if it's a retail/hybrid niche still stuck on generic [Preferred Date, Preferred Time]), upgrade intelligently once!
+    const existingFields = Array.isArray(existing?.bookingFormFields) ? existing.bookingFormFields : [];
+    const looksGenericDateTimeOnly =
+      existingFields.length === 0 ||
+      (existingFields.length <= 2 && existingFields.every(f => f.fieldName === 'date' || f.fieldName === 'time'));
+
+    const needsFullCommerceGen =
+      forceRegenerate ||
+      !existing ||
+      !existing.bookingCatalogTemplate ||
+      !Array.isArray(existing.bookingCatalogTemplate.sampleItems) ||
+      existing.bookingCatalogTemplate.sampleItems.length === 0 ||
+      (heuristicMode !== 'booking' && looksGenericDateTimeOnly);
+
+    const nowIso = new Date().toISOString();
+    let result;
+
+    if (needsFullCommerceGen) {
+      result = await generateBookingArtifactsCore(displayName, existing?.fields || [], cleanSlug);
+    } else {
+      const mode = ALLOWED_COMMERCE_MODES.has(existing.commerceMode) ? existing.commerceMode : heuristicMode;
+      result = {
+        commerceMode: mode,
+        commerceLabels: buildCommerceLabels(mode),
+        bookingFormFields: cleanBookingFieldsArray(existing.bookingFormFields) || getDefaultFormFieldsForMode(mode),
+        bookingCatalogTemplate: cleanCatalogTemplateObj(existing.bookingCatalogTemplate, mode)
+      };
+    }
+
+    await nicheRef.set({
+      nicheSlug: cleanSlug,
+      nicheName: displayName,
+      commerceMode: result.commerceMode,
+      commerceLabels: result.commerceLabels,
+      bookingFormFields: result.bookingFormFields,
+      bookingCatalogTemplate: result.bookingCatalogTemplate,
+      commerceUpgradedAt: nowIso,
+      updatedAt: nowIso
+    }, { merge: true });
+
+    cachedNicheList = null;
+
+    return {
+      ...result,
+      fromCache: false
+    };
+  }
+
+  // =========================================================================
   // MAIN SHARED ENTRYPOINT: RESOLVE OR CREATE NICHE SAFELY (NEVER OVERWRITES)
   // =========================================================================
   async function ensureNicheSafe({
@@ -628,8 +887,9 @@ Return ONLY one valid JSON object with two keys:
         throw new Error(`Existing niche "${existing.nicheSlug || existing.id}" failed structural validation: ${validation.errors.join('; ')}`);
       }
 
-      // Non-destructive safe repair ONLY if older niche lacked nicheSpecificKey / bookingFormFields / galleryCategories
       const needsSafeBackfill = (
+        !existing.commerceMode ||
+        !existing.commerceLabels ||
         !Array.isArray(existing.bookingFormFields) || existing.bookingFormFields.length === 0 ||
         !Array.isArray(existing.galleryCategories) || existing.galleryCategories.length === 0 ||
         (Array.isArray(existing.fields) && existing.fields.some(f => f && !f.nicheSpecificKey))
@@ -639,6 +899,8 @@ Return ONLY one valid JSON object with two keys:
         const repaired = validation.repairedDoc;
         await db.collection('nicheFields').doc(repaired.nicheSlug).set({
           fields: repaired.fields,
+          commerceMode: repaired.commerceMode,
+          commerceLabels: repaired.commerceLabels,
           bookingFormFields: repaired.bookingFormFields,
           bookingCatalogTemplate: repaired.bookingCatalogTemplate,
           galleryCategories: repaired.galleryCategories,
@@ -650,6 +912,8 @@ Return ONLY one valid JSON object with two keys:
       return {
         nicheSlug: validation.repairedDoc.nicheSlug,
         nicheName: validation.repairedDoc.nicheName,
+        commerceMode: validation.repairedDoc.commerceMode,
+        commerceLabels: validation.repairedDoc.commerceLabels,
         fields: validation.repairedDoc.fields,
         layout: validation.repairedDoc.layout,
         galleryCategories: validation.repairedDoc.galleryCategories,
@@ -659,7 +923,6 @@ Return ONLY one valid JSON object with two keys:
       };
     }
 
-    // Create brand-new niche
     const cleanSlug = slugify(nicheSlug || rawTarget);
     const displayName = toTitleCase(rawTarget);
     if (!cleanSlug) {
@@ -669,7 +932,7 @@ Return ONLY one valid JSON object with two keys:
     const fields = await generateNicheFieldsCore(displayName);
     const [layout, bookingRes, galleryCategories] = await Promise.all([
       generateNicheLayoutCore(displayName, fields),
-      generateBookingArtifactsCore(displayName, fields),
+      generateBookingArtifactsCore(displayName, fields, cleanSlug),
       generateGalleryCategoriesCore(cleanSlug, displayName)
     ]);
 
@@ -677,6 +940,8 @@ Return ONLY one valid JSON object with two keys:
     const candidateDoc = {
       nicheSlug: cleanSlug,
       nicheName: displayName,
+      commerceMode: bookingRes.commerceMode,
+      commerceLabels: bookingRes.commerceLabels,
       fields,
       layout,
       bookingFormFields: bookingRes.bookingFormFields,
@@ -685,6 +950,7 @@ Return ONLY one valid JSON object with two keys:
       validatorWarnings: [],
       createdByWorkerUid: createdByWorkerUid || null,
       workerSource: workerSource || null,
+      commerceUpgradedAt: nowIso,
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -700,7 +966,6 @@ Return ONLY one valid JSON object with two keys:
     };
 
     try {
-      // Atomic .create() guarantees we NEVER overwrite if a concurrent request created it first
       await db.collection('nicheFields').doc(cleanSlug).create(finalDoc);
       cachedNicheList = null;
 
@@ -716,6 +981,8 @@ Return ONLY one valid JSON object with two keys:
       return {
         nicheSlug: finalDoc.nicheSlug,
         nicheName: finalDoc.nicheName,
+        commerceMode: finalDoc.commerceMode,
+        commerceLabels: finalDoc.commerceLabels,
         fields: finalDoc.fields,
         layout: finalDoc.layout,
         galleryCategories: finalDoc.galleryCategories,
@@ -724,7 +991,6 @@ Return ONLY one valid JSON object with two keys:
         warnings: validation.warnings
       };
     } catch (err) {
-      // Firestore ALREADY_EXISTS (code 6) -> read winner doc cleanly
       if (err && (err.code === 6 || String(err.message || '').includes('ALREADY_EXISTS'))) {
         const winnerSnap = await db.collection('nicheFields').doc(cleanSlug).get();
         if (winnerSnap.exists) {
@@ -733,6 +999,8 @@ Return ONLY one valid JSON object with two keys:
             return {
               nicheSlug: wVal.repairedDoc.nicheSlug,
               nicheName: wVal.repairedDoc.nicheName,
+              commerceMode: wVal.repairedDoc.commerceMode,
+              commerceLabels: wVal.repairedDoc.commerceLabels,
               fields: wVal.repairedDoc.fields,
               layout: wVal.repairedDoc.layout,
               galleryCategories: wVal.repairedDoc.galleryCategories,
@@ -751,8 +1019,11 @@ Return ONLY one valid JSON object with two keys:
     slugify,
     toTitleCase,
     normalizeNicheMatchKey,
+    inferCommerceModeHeuristic,
+    buildCommerceLabels,
     findMatchingNiche,
     validateNicheArtifacts,
+    ensureNicheCommerceBlueprint,
     ensureNicheSafe,
     listAllNichesCached
   };

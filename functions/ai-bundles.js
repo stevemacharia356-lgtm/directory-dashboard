@@ -1,4 +1,4 @@
-// AI Content Bundles (3-in-1 & 2-in-1), URL/Text Auto-Filler & 6-Provider Router Wrapper
+// AI Content Bundles (3-in-1 & 2-in-1), URL/Text Auto-Filler, 3-Way AI Catalog Importer & 6-Provider Router Wrapper
 const {
   lookupKenyaCounty,
   isHindiLocation,
@@ -47,16 +47,41 @@ function parseJsonObjectSafe(rawText) {
   }
 }
 
+function parseJsonArraySafe(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return null;
+  try {
+    const parsed = JSON.parse(txt);
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && Array.isArray(parsed.items)) return parsed.items;
+  } catch (e) {
+    const arrMatch = txt.match(/\[[\s\S]*\]/);
+    if (arrMatch) {
+      try {
+        const parsed = JSON.parse(arrMatch[0]);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e2) {}
+    }
+    const objMatch = txt.match(/\{[\s\S]*\}/);
+    if (objMatch) {
+      try {
+        const parsed = JSON.parse(objMatch[0]);
+        if (parsed && Array.isArray(parsed.items)) return parsed.items;
+      } catch (e3) {}
+    }
+  }
+  return null;
+}
+
 module.exports = function createAiBundlesModule({
   functions,
   hybridSearch,
   callAI,
   isAdmin,
-  requireActiveWorker
+  requireActiveWorker,
+  verifyListingOwnership
 }) {
-  // Extensible 6-Provider Task AI Helper:
-  // Uses hybridSearch.callTaskAI (groq, deepseek, gemini, openai, mistral)
-  // plus optional 6th provider slot (OPENROUTER_API_KEY or ANTHROPIC_API_KEY) as fallback/override.
+  // Extensible 6-Provider Task AI Helper
   async function callSixthProviderIfConfigured(prompt, isJson, timeoutMs = 22000) {
     const cfg = (typeof functions.config === 'function' ? functions.config() : {}) || {};
     const openRouterKey = process.env.OPENROUTER_API_KEY || cfg.openrouter?.key || '';
@@ -124,15 +149,18 @@ module.exports = function createAiBundlesModule({
     throw new Error('6th provider not configured');
   }
 
-  async function callTaskRoutedAI(task, prompt, { isJson = false, timeoutMs = 28000 } = {}) {
+  async function callTaskRoutedAI(task, prompt, { isJson = false, base64Image = null, mimeType = null, timeoutMs = 28000 } = {}) {
     try {
-      return await hybridSearch.callTaskAI(task, prompt, { isJson, timeoutMs });
+      return await hybridSearch.callTaskAI(task, prompt, { isJson, base64Image, mimeType, timeoutMs });
     } catch (primaryErr) {
-      try {
-        return await callSixthProviderIfConfigured(prompt, isJson, timeoutMs);
-      } catch (sixthErr) {
-        return await callAI(prompt, isJson, null, null, task);
+      if (!base64Image) {
+        try {
+          return await callSixthProviderIfConfigured(prompt, isJson, timeoutMs);
+        } catch (sixthErr) {
+          return await callAI(prompt, isJson, null, null, task);
+        }
       }
+      return await callAI(prompt, isJson, base64Image, mimeType, task);
     }
   }
 
@@ -296,7 +324,6 @@ Output ONLY valid JSON:
     const cleanUrl = String(url || '').trim();
     const cleanPastedText = String(rawText || '').trim().slice(0, 7000);
 
-    // Case A: Google Maps URL -> $0 AI cost coordinate + name extraction
     if (cleanUrl && isGoogleMapsLink(cleanUrl)) {
       const mapInfo = await resolveGoogleMapUrl(cleanUrl);
       return {
@@ -342,7 +369,6 @@ Output ONLY valid JSON:
         `VISIBLE PAGE TEXT:\n${sig.cleanText}`
       ].filter(Boolean).join('\n\n');
     } else if (cleanPastedText) {
-      // Also check if pasted text contains a Google Maps URL
       const embeddedMap = parseGoogleMapsUrl(cleanPastedText);
       if (embeddedMap) {
         preMapCoords = { lat: embeddedMap.lat, lng: embeddedMap.lng };
@@ -466,11 +492,296 @@ Return ONLY valid JSON:
     }
   });
 
+  // =========================================================================
+  // 4. 3-WAY AI MAGIC CATALOG IMPORTER (PHOTO / POS CSV / RAW TEXT)
+  // =========================================================================
+  const catalogImportRateMap = new Map();
+
+  function sanitizeImportedCatalogItems(rawItems, defaultCategories = [], defaultUnits = []) {
+    if (!Array.isArray(rawItems)) return [];
+    const fallbackCat = String(defaultCategories[0] || 'Featured').trim().slice(0, 50) || 'Featured';
+    const fallbackUnit = String(defaultUnits[0] || 'per item').trim().slice(0, 30) || 'per item';
+    const clean = [];
+    const seen = new Set();
+
+    for (let i = 0; i < rawItems.length; i++) {
+      const it = rawItems[i];
+      if (!it || typeof it !== 'object') continue;
+      const name = String(it.name || it.item || it.product || '').trim().slice(0, 100);
+      if (!name) continue;
+      const dedupeKey = name.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const rawPriceStr = String(it.priceKES ?? it.price ?? '0').replace(/[^0-9.]/g, '');
+      const parsedPrice = Number(rawPriceStr);
+      const priceKES = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? Math.round(parsedPrice) : 0;
+
+      const category = String(it.category || fallbackCat).trim().slice(0, 60) || fallbackCat;
+      const priceUnit = String(it.priceUnit || it.unit || fallbackUnit).trim().slice(0, 40) || fallbackUnit;
+      const description = String(it.description || '').replace(/!+/g, '.').trim().slice(0, 220);
+
+      clean.push({
+        id: `imp-${Date.now().toString(36)}-${i}`,
+        category,
+        name,
+        priceKES,
+        priceUnit,
+        description,
+        photos: [],
+        available: true
+      });
+
+      if (clean.length >= 50) break;
+    }
+
+    return clean;
+  }
+
+  async function polishCatalogBatchWithEEAT(batchItems, { businessName, nicheName, categories, unitOptions }) {
+    const prompt = `You are a Kenyan Marketplace & E-E-A-T product copywriter helping "${businessName || 'a Kenyan business'}" (${nicheName || 'Local Shop'}) turn raw inventory/menu items into crystal-clear storefront listings.
+
+PREFERRED CATEGORIES (reuse matching ones or create clean short ones): ${JSON.stringify(categories || [])}
+PREFERRED KENYAN UNITS: ${JSON.stringify(unitOptions || ['per piece', 'per kg', 'per bag', 'per plate', 'per service'])}
+
+INPUT ITEMS:
+${JSON.stringify(batchItems.map(i => ({
+  name: i.name,
+  priceKES: i.priceKES,
+  priceUnit: i.priceUnit || '',
+  category: i.category || '',
+  rawDetails: i.rawDetails || i.description || ''
+})))}
+
+STRICT E-E-A-T & QUALITY RULES:
+1. Keep the EXACT item names (fix only obvious spelling/capitalization errors) and EXACT KES numeric prices.
+2. Assign the cleanest "category" (1-4 words) and natural Kenyan "priceUnit" (e.g., "per 50kg bag", "per piece", "per kg", "per plate", "per session", "per night").
+3. Write a concise, trustworthy "description" (70 to 180 characters, plain text, NO exclamation marks):
+   - Describe what the item is and its practical use/grade/portion clearly for a buyer.
+   - NEVER invent unverified warranty claims, fake brand specs, or fake discounts.
+4. Keep every item in the exact same order.
+5. LOCATION CLARITY: "Hindi" always means Hindi town in Lamu County, Kenya. Always write in English.
+
+Output ONLY a valid JSON object:
+{
+  "items": [
+    {
+      "name": "...",
+      "category": "...",
+      "priceKES": 850,
+      "priceUnit": "per 50kg bag",
+      "description": "..."
+    }
+  ]
+}`;
+
+    const raw = await callTaskRoutedAI('content_gen', prompt, { isJson: true, timeoutMs: 32000 });
+    const parsed = parseJsonArraySafe(raw);
+    if (!parsed || parsed.length === 0) return batchItems;
+    return parsed;
+  }
+
+  async function buildMarketplaceCatalogFromInput({
+    rawText = '',
+    imageBase64 = '',
+    mimeType = '',
+    nicheName = '',
+    businessName = '',
+    categories = [],
+    unitOptions = []
+  }) {
+    const cleanText = String(rawText || '').trim();
+    const hasImage = Boolean(imageBase64 && String(imageBase64).trim().length > 50);
+
+    if (!hasImage && cleanText.length < 3) {
+      throw new Error('Please upload a price-list photo, upload a CSV/text file, or paste your list of items and prices.');
+    }
+
+    let extractedRawItems = [];
+    let sourceType = hasImage ? 'photo' : 'text_or_csv';
+
+    if (hasImage) {
+      const allowedMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+      const cleanMime = String(mimeType || 'image/jpeg').toLowerCase().trim();
+      if (!allowedMimes.has(cleanMime)) {
+        throw new Error('Please upload a JPG, PNG, or WebP photo of your price list or menu.');
+      }
+
+      const cleanBase64 = String(imageBase64)
+        .replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '')
+        .trim();
+
+      const approxBytes = Math.ceil((cleanBase64.length * 3) / 4);
+      if (!cleanBase64 || approxBytes > 6 * 1024 * 1024) {
+        throw new Error('Photo is too large (max 6MB). Please crop or compress and try again.');
+      }
+
+      const visionPrompt = `You are a high-accuracy Kenyan OCR & inventory reader inspecting an image of a price list, menu, POS screen, or handwritten goods board for "${businessName || 'this business'}" (${nicheName || 'Local Business'}).
+
+TASK: Read EVERY clearly visible product/service and its KES price from this image (up to 50 items).
+
+RULES:
+1. Extract exact item names and numeric prices in KES (if price says "1,500/=" or "Ksh 850", extract 1500 or 850; if price is not shown, use 0).
+2. Capture unit if shown (e.g., "50kg", "per plate", "1L", "per session", "per piece").
+3. Suggest a clean "category" and a brief, factual "rawDetails" note only from visible info.
+4. NEVER invent items not visible in the image.
+
+Return ONLY a valid JSON object:
+{
+  "items": [
+    { "name": "...", "priceKES": 850, "priceUnit": "per 50kg bag", "category": "Building Materials", "rawDetails": "50kg bag" }
+  ]
+}`;
+
+      const rawVision = await callTaskRoutedAI('vision', visionPrompt, {
+        isJson: true,
+        base64Image: cleanBase64,
+        mimeType: cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime,
+        timeoutMs: 40000
+      });
+
+      const parsedVision = parseJsonArraySafe(rawVision);
+      if (!parsedVision || parsedVision.length === 0) {
+        throw new Error('Could not clearly read items from that photo. Please upload a sharper, well-lit photo or paste your list as text.');
+      }
+      extractedRawItems = parsedVision.slice(0, 50);
+    } else {
+      const cappedLines = cleanText
+        .slice(0, 100000)
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean)
+        .slice(0, 220)
+        .join('\n');
+
+      const extractPrompt = `You are a high-precision POS / inventory / price-list parser for "${businessName || 'a Kenyan business'}" (${nicheName || 'Local Shop'}).
+Read the pasted text or CSV/POS export below and extract up to 50 distinct products or services with their KES prices.
+
+RAW INPUT:
+"""
+${cappedLines.slice(0, 25000)}
+"""
+
+RULES:
+1. Support CSV columns, tab-separated POS rows, WhatsApp bullet lists, or casual lines like "Simba cement 780, Mabati 3m 1150".
+2. Ignore header rows (like "Item,Price,Qty"), totals, phone numbers, or store footers.
+3. Extract numeric "priceKES" (0 if unpriced/negotiable) and Kenyan "priceUnit" if present (e.g., "per piece", "per kg", "per bag", "per plate").
+4. NEVER invent items not in the input.
+
+Return ONLY a valid JSON object:
+{
+  "items": [
+    { "name": "...", "priceKES": 780, "priceUnit": "per bag", "category": "Hardware", "rawDetails": "" }
+  ]
+}`;
+
+      const rawExtracted = await callTaskRoutedAI('moderation_typo', extractPrompt, {
+        isJson: true,
+        timeoutMs: 32000
+      });
+
+      const parsedList = parseJsonArraySafe(rawExtracted);
+      if (!parsedList || parsedList.length === 0) {
+        throw new Error('Could not detect any products or services in that input. Please check the format and try again.');
+      }
+      extractedRawItems = parsedList.slice(0, 50);
+    }
+
+    const totalFound = extractedRawItems.length;
+    const truncatedTo50 = totalFound >= 50;
+
+    // Chunked parallel E-E-A-T description polishing (15 items per batch — avoids JSON truncation)
+    const BATCH_SIZE = 15;
+    const batches = [];
+    for (let i = 0; i < extractedRawItems.length; i += BATCH_SIZE) {
+      batches.push(extractedRawItems.slice(i, i + BATCH_SIZE));
+    }
+
+    const polishedBatches = await Promise.all(
+      batches.map(batch =>
+        polishCatalogBatchWithEEAT(batch, { businessName, nicheName, categories, unitOptions })
+          .catch(() => batch)
+      )
+    );
+
+    const flatPolished = polishedBatches.flat();
+    const cleanItems = sanitizeImportedCatalogItems(flatPolished, categories, unitOptions);
+
+    if (cleanItems.length === 0) {
+      throw new Error('No valid items could be structured from that input.');
+    }
+
+    return {
+      success: true,
+      sourceType,
+      items: cleanItems,
+      totalFound: cleanItems.length,
+      truncatedTo50,
+      message: `Structured ${cleanItems.length} item${cleanItems.length === 1 ? '' : 's'} with E-E-A-T descriptions. Review and edit below before saving.`
+    };
+  }
+
+  const ownerBuildCatalogWithAI = functions.runWith({ timeoutSeconds: 120, memory: '512MB' }).https.onCall(async (data, context) => {
+    if (!context.auth) {
+      throw new functions.https.HttpsError('unauthenticated', 'Login required.');
+    }
+
+    const {
+      directoryId,
+      listingId,
+      businessId,
+      rawText = '',
+      imageBase64 = '',
+      mimeType = '',
+      nicheName = '',
+      businessName = '',
+      categories = [],
+      unitOptions = []
+    } = data || {};
+
+    if (typeof verifyListingOwnership === 'function') {
+      await verifyListingOwnership(context, listingId, directoryId, businessId);
+    } else if (!isAdmin(context)) {
+      throw new functions.https.HttpsError('permission-denied', 'Ownership verification required.');
+    }
+
+    const uid = context.auth.uid;
+    const adminOk = isAdmin(context);
+    const now = Date.now();
+    const rec = catalogImportRateMap.get(uid) || { start: now, count: 0 };
+    if (now - rec.start > 60 * 60 * 1000) {
+      rec.start = now;
+      rec.count = 0;
+    }
+    rec.count += 1;
+    catalogImportRateMap.set(uid, rec);
+
+    if (!adminOk && rec.count > 15) {
+      throw new functions.https.HttpsError('resource-exhausted', 'Hourly AI catalog import limit reached (15/hr). Please wait a bit before importing again.');
+    }
+
+    try {
+      return await buildMarketplaceCatalogFromInput({
+        rawText,
+        imageBase64,
+        mimeType,
+        nicheName,
+        businessName,
+        categories: Array.isArray(categories) ? categories : [],
+        unitOptions: Array.isArray(unitOptions) ? unitOptions : []
+      });
+    } catch (err) {
+      throw new functions.https.HttpsError('invalid-argument', err.message || 'Could not structure catalog items.');
+    }
+  });
+
   return {
     callTaskRoutedAI,
     generateListingContentBundle,
     generateDirectoryContentBundle,
     extractBusinessFromUrlOrText,
-    extractBusinessDetails
+    extractBusinessDetails,
+    buildMarketplaceCatalogFromInput,
+    ownerBuildCatalogWithAI
   };
 };

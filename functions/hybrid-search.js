@@ -22,21 +22,26 @@ const SYNONYM_GROUPS = [
   ['restaurant', 'restaurants', 'food', 'eat', 'dining', 'cafe', 'cafes', 'kibanda', 'mgahawa', 'chakula', 'nyama', 'choma', 'grill', 'hotelini', 'eatery', 'menu'],
   ['school', 'schools', 'academy', 'shule', 'college', 'kindergarten', 'nursery', 'primary', 'secondary', 'highschool', 'tuition', 'learning', 'education'],
   ['health', 'clinic', 'clinics', 'hospital', 'hospitals', 'hospitali', 'zahanati', 'medical', 'doctor', 'daktari', 'pharmacy', 'chemist', 'duka', 'dawa', 'dental', 'lab'],
-  ['salon', 'salons', 'barber', 'barbershop', 'kinyozi', 'hair', 'beauty', 'spa', 'nails', 'massage'],
+  ['salon', 'salons', 'barber', 'barbershop', 'kinyozi', 'hair', 'beauty', 'spa', 'nails', 'massage', 'braids', 'weave'],
   ['supermarket', 'supermarkets', 'shop', 'shops', 'duka', 'store', 'grocery', 'groceries', 'mart', 'wholesale', 'retail'],
+  ['hardware', 'cement', 'saruji', 'mabati', 'iron', 'sheets', 'nails', 'misumari', 'timber', 'mbao', 'paint', 'rangi', 'plumbing', 'pipes', 'wheelbarrow', 'building', 'construction'],
+  ['boutique', 'clothes', 'clothing', 'nguo', 'dress', 'shoes', 'viatu', 'sneakers', 'fashion', 'bags', 'wear'],
+  ['electronics', 'phone', 'phones', 'simu', 'laptop', 'laptops', 'computer', 'tv', 'solar', 'charger', 'cable', 'fridge', 'appliance'],
+  ['furniture', 'sofa', 'bed', 'kitanda', 'mattress', 'godoro', 'table', 'meza', 'chair', 'kiti', 'cabinet', 'wardrobe'],
   ['gym', 'fitness', 'workout', 'weights', 'training', 'sports'],
   ['club', 'nightclub', 'bar', 'lounge', 'pub', 'drinks', 'entertainment'],
-  ['garage', 'mechanic', 'auto', 'car', 'repair', 'carwash', 'wash', 'spare', 'spares'],
-  ['signage', 'sign', 'signs', 'signboard', 'signboards', 'branding', 'banner', 'banners', '3d', '2d', 'lightbox', 'neon', 'fabrication', 'engraving', 'stickers'],
-  ['budget', 'cheap', 'affordable', 'nafuu', 'low', 'inexpensive', 'economical', 'fair'],
+  ['garage', 'mechanic', 'auto', 'car', 'repair', 'carwash', 'wash', 'spare', 'spares', 'tyre', 'tyres'],
+  ['signage', 'sign', 'signs', 'signboard', 'signboards', 'branding', 'banner', 'banners', '3d', '2d', 'lightbox', 'neon', 'fabrication', 'engraving', 'stickers', 'printing'],
+  ['budget', 'cheap', 'affordable', 'nafuu', 'low', 'inexpensive', 'economical', 'fair', 'cheapest', 'rahisi'],
   ['luxury', 'premium', 'executive', 'upscale', 'vip', 'high', 'class'],
   ['wifi', 'internet', 'wi', 'fi', 'hotspot'],
   ['parking', 'park', 'secure', 'security', 'cctv', 'guard'],
   ['mpesa', 'pesa', 'till', 'paybill', 'cashless', 'mobile'],
+  ['delivery', 'deliver', 'delivers', 'pickup', 'pick', 'peleka', 'boda'],
   ['breakfast', 'meals', 'dinner', 'lunch', 'catering'],
   ['pool', 'swimming', 'beach', 'ocean', 'sea', 'view'],
   ['ac', 'aircon', 'air', 'conditioning', 'fan'],
-  ['book', 'booking', 'bookings', 'reserve', 'reservation', 'order']
+  ['book', 'booking', 'bookings', 'reserve', 'reservation', 'order', 'buy', 'nunua']
 ];
 
 const SYNONYM_LOOKUP = new Map();
@@ -52,20 +57,20 @@ for (const group of SYNONYM_GROUPS) {
 const LOCATION_ALIASES = {
   hindi: ['hindi', 'lamu', 'lamu county', 'hindi town', 'mokowe', 'lamu mainland'],
   lamu: ['lamu', 'lamu county', 'lamu island', 'shela', 'hindi', 'mokowe', 'mpeketoni'],
-  mpeketoni: ['mpeketoni', 'lamu', 'lamu county'],
-  malindi: ['malindi', 'kilifi', 'kilifi county'],
+  mpeketoni: ['mpeketoni', 'lamu', 'lamu county', 'hindi'],
+  malindi: ['malindi', 'kilifi', 'kilifi county', 'watamu'],
   watamu: ['watamu', 'kilifi', 'kilifi county', 'malindi'],
-  kilifi: ['kilifi', 'kilifi county'],
+  kilifi: ['kilifi', 'kilifi county', 'malindi', 'watamu'],
   mombasa: ['mombasa', 'msa', 'coast', 'nyali', 'bamburi', 'likoni', 'changamwe', 'mtwapa'],
   diani: ['diani', 'ukunda', 'kwale', 'kwale county'],
   nairobi: ['nairobi', 'nbi', 'kanairo', 'westlands', 'kilimani', 'karen', 'kasarani'],
   kisumu: ['kisumu', 'kisumu county', 'ksm'],
-  nakuru: ['nakuru', 'nakuru county', 'nax'],
+  nakuru: ['nakuru', 'nakuru county', 'nax', 'naivasha'],
   eldoret: ['eldoret', 'uasin gishu'],
   nyeri: ['nyeri', 'nyeri county'],
   thika: ['thika', 'kiambu', 'kiambu county'],
-  kiambu: ['kiambu', 'kiambu county'],
-  naivasha: ['naivasha', 'nakuru county'],
+  kiambu: ['kiambu', 'kiambu county', 'thika'],
+  naivasha: ['naivasha', 'nakuru', 'nakuru county'],
   nanyuki: ['nanyuki', 'laikipia'],
   machakos: ['machakos', 'masaku'],
   kakamega: ['kakamega', 'kakamega county'],
@@ -126,7 +131,7 @@ function normalizeTextTokens(text) {
   return Array.from(new Set(out));
 }
 
-function expandWithSynonyms(tokens, maxTokens = 150) {
+function expandWithSynonyms(tokens, maxTokens = 180) {
   const result = new Set();
   for (const t of tokens) {
     result.add(t);
@@ -144,6 +149,19 @@ function expandWithSynonyms(tokens, maxTokens = 150) {
 
 function hasHindiLocation(locationText) {
   return /\bhindi\b/i.test(String(locationText || ''));
+}
+
+function inferCommerceModeQuick(explicitMode, nicheSlug, nicheDisplay) {
+  const raw = String(explicitMode || '').toLowerCase().trim();
+  if (raw === 'order' || raw === 'booking' || raw === 'both') return raw;
+  const text = `${String(nicheSlug || '').replace(/-/g, ' ')} ${String(nicheDisplay || '')}`.toLowerCase();
+  if (/\b(restaurant|eatery|mgahawa|cafe|bakery|cake|catering|choma|grill|food|signage|signboard|printing|branding|tailor|carpentry|welding|fabrication|florist|decor|events|laundry|butchery)\b/i.test(text)) {
+    return 'both';
+  }
+  if (/\b(hardware|supermarket|minimart|mart|grocery|boutique|clothing|fashion|shoes|electronics|phone|computer|laptop|appliance|pharmacy|chemist|agrovet|furniture|cosmetics|bookshop|stationery|spare|parts|tyres|liquor|shop|store|duka|wholesale|retail|supply|supplies|solar|timber|paint)\b/i.test(text)) {
+    return 'order';
+  }
+  return 'booking';
 }
 
 function extractLocationMetadata(locationDisplay, county, subCounty) {
@@ -192,27 +210,33 @@ function extractPriceBounds(listing) {
   if (listing.price) parsePriceStrings(listing.price);
   if (listing.priceRange) parsePriceStrings(listing.priceRange);
 
-  const activeBookingItems = [];
+  const activeCatalogItems = [];
   if (Array.isArray(listing.bookingItems)) {
-    for (const item of listing.bookingItems) {
+    for (let i = 0; i < listing.bookingItems.length; i++) {
+      const item = listing.bookingItems[i];
       if (!item || item.available === false) continue;
+      const itemName = String(item.name || '').trim().slice(0, 80);
+      if (!itemName) continue;
+
       const p = Number(item.priceKES);
-      if (Number.isFinite(p) && p > 0) {
-        addNum(p);
-        activeBookingItems.push({
-          name: String(item.name || '').trim().slice(0, 60),
-          priceKES: Math.round(p),
-          priceUnit: String(item.priceUnit || '').trim().slice(0, 25),
-          category: String(item.category || '').trim().slice(0, 35)
-        });
-      } else if (item.name) {
-        activeBookingItems.push({
-          name: String(item.name || '').trim().slice(0, 60),
-          priceKES: 0,
-          priceUnit: String(item.priceUnit || '').trim().slice(0, 25),
-          category: String(item.category || '').trim().slice(0, 35)
-        });
-      }
+      const cleanPrice = Number.isFinite(p) && p > 0 ? Math.round(p) : 0;
+      if (cleanPrice > 0) addNum(cleanPrice);
+
+      const firstPhoto = Array.isArray(item.photos) && item.photos[0]
+        ? (typeof item.photos[0] === 'string' ? item.photos[0] : (item.photos[0].src || ''))
+        : '';
+
+      activeCatalogItems.push({
+        id: String(item.id || `item-${i}`).trim().slice(0, 50),
+        name: itemName,
+        priceKES: cleanPrice,
+        priceUnit: String(item.priceUnit || '').trim().slice(0, 30),
+        category: String(item.category || 'General').trim().slice(0, 45),
+        description: String(item.description || '').trim().slice(0, 120),
+        photo: String(firstPhoto || '').trim().slice(0, 300)
+      });
+
+      if (activeCatalogItems.length >= 50) break;
     }
   }
 
@@ -230,7 +254,29 @@ function extractPriceBounds(listing) {
   return {
     minPriceKES,
     maxPriceKES,
-    topBookingItems: activeBookingItems.slice(0, 6)
+    topBookingItems: activeCatalogItems.slice(0, 6).map(i => ({
+      name: i.name,
+      priceKES: i.priceKES,
+      priceUnit: i.priceUnit,
+      category: i.category
+    })),
+    catalogItems: activeCatalogItems
+  };
+}
+
+function extractPaymentAndDeliveryMeta(entity) {
+  const pc = entity?.bookingPaymentConfig && typeof entity.bookingPaymentConfig === 'object'
+    ? entity.bookingPaymentConfig
+    : {};
+  const rc = entity?.bookingRulesConfig && typeof entity.bookingRulesConfig === 'object'
+    ? entity.bookingRulesConfig
+    : {};
+
+  return {
+    payOnArrival: pc.acceptsPayOnArrival !== false,
+    payAfterConfirm: pc.acceptsPayAfterConfirm !== false,
+    directMpesa: Boolean(pc.tillNumber || pc.paybillNumber || pc.mpesaPhone),
+    serviceMode: String(rc.serviceMode || '').trim().slice(0, 80)
   };
 }
 
@@ -289,7 +335,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     query_rewrite: ['groq', 'gemini', 'mistral', 'openai', 'deepseek'],
     chat_reply: ['deepseek', 'gemini', 'openai', 'mistral', 'groq'],
     content_gen: ['deepseek', 'openai', 'mistral', 'gemini', 'groq'],
-    moderation_typo: ['groq', 'mistral', 'openai', 'gemini', 'deepseek']
+    moderation_typo: ['groq', 'mistral', 'openai', 'gemini', 'deepseek'],
+    vision: ['gemini', 'openai', 'mistral', 'deepseek']
   };
 
   async function fetchWithTimeout(url, options, timeoutMs = 15000) {
@@ -563,8 +610,10 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     const phoneDisplay = gated ? '' : String(listing.phoneDisplay || listing.phone || '').trim();
     const cleanWhatsapp = gated ? '' : String(listing.whatsapp || listing.phone || '').replace(/[^0-9]/g, '');
 
-    const { minPriceKES, maxPriceKES, topBookingItems } = extractPriceBounds(listing);
+    const { minPriceKES, maxPriceKES, topBookingItems, catalogItems } = extractPriceBounds(listing);
     const bookingsEnabled = !gated && listing.bookingsEnabled === true;
+    const commerceMode = inferCommerceModeQuick(listing.commerceMode, nicheSlug, nicheDisplay);
+    const paymentSummary = extractPaymentAndDeliveryMeta(listing);
 
     const nicheFeatures = flattenNicheSpecific(listing.nicheSpecific);
     const rawSummary = gated ? stripPhones(listing.summary || '') : String(listing.summary || '');
@@ -578,8 +627,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       ? ' (Hindi town in Lamu County, Kenya)'
       : (locMeta.county ? ` (${locMeta.county}, Kenya)` : ', Kenya');
 
-    const bookingText = topBookingItems.length
-      ? topBookingItems.map(i => `${i.name}${i.priceKES > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`).join('; ')
+    const bookingText = catalogItems.length
+      ? catalogItems.slice(0, 25).map(i => `${i.name}${i.priceKES > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`).join('; ')
       : '';
 
     const priceLine = minPriceKES > 0
@@ -592,16 +641,18 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const factSheet = [
       `Name: ${listing.name || 'Unnamed'}`,
-      `Category: ${nicheDisplay} | Location: ${locMeta.locationDisplay}${hindiHint}`,
+      `Category: ${nicheDisplay} | Location: ${locMeta.locationDisplay}${hindiHint} | Mode: ${commerceMode}`,
       `Page URL: ${BASE_URL}${url} | Directory: ${BASE_URL}${directoryUrl}`,
-      `Price: ${priceLine} | Bookings Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
-      bookingText ? `Bookable Items/Prices: ${bookingText}` : '',
+      `Price: ${priceLine} | Storefront Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
+      bookingText ? `Catalog Items/Prices: ${bookingText}` : '',
       nicheFeatures.length ? `Features: ${nicheFeatures.slice(0, 14).join(', ')}` : '',
       rawSummary ? `Summary: ${rawSummary.slice(0, 260)}` : '',
       rawOwnerStory ? `Owner Story: ${rawOwnerStory.slice(0, 220)}` : '',
       rawDirections ? `Directions: ${rawDirections.slice(0, 140)}` : '',
       contactLine
     ].filter(Boolean).join('\n');
+
+    const catalogTextForSearch = catalogItems.map(i => `${i.name} ${i.category} ${i.description}`).join(' ');
 
     const semanticSourceText = [
       listing.name || '',
@@ -612,7 +663,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       listing.priceCategory || '',
       minPriceKES > 0 ? `price KES ${minPriceKES} ${maxPriceKES}` : '',
       nicheFeatures.join(' '),
-      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      catalogTextForSearch,
       rawSummary,
       rawOwnerStory.slice(0, 300),
       rawDirections
@@ -627,12 +678,13 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       locMeta.locationAliases.join(' '),
       listing.priceCategory,
       nicheFeatures.join(' '),
-      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      catalogTextForSearch,
       rawSummary,
-      bookingsEnabled ? 'book booking reserve' : ''
+      paymentSummary.serviceMode,
+      bookingsEnabled ? 'book booking order buy marketplace' : ''
     ].join(' '));
 
-    const searchTokens = expandWithSynonyms(baseTokens, 150);
+    const searchTokens = expandWithSynonyms(baseTokens, 180);
     const embeddingHash = crypto.createHash('sha256').update(semanticSourceText).digest('hex');
 
     return {
@@ -657,6 +709,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
         maxPriceKES,
         priceCategory: String(listing.priceCategory || '').trim(),
         bookingsEnabled,
+        commerceMode,
+        paymentSummary,
         verified: listing.verified === true,
         isGated: gated,
         directoryPosition: Number.isFinite(Number(listing.directoryPosition)) ? Number(listing.directoryPosition) : 999,
@@ -664,6 +718,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
         phoneDisplay,
         whatsapp: cleanWhatsapp,
         topBookingItems,
+        catalogItems: gated ? [] : catalogItems,
         searchTokens,
         factSheet,
         embeddingHash,
@@ -690,8 +745,10 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     const phoneDisplay = gated ? '' : String(bizData.phoneDisplay || bizData.phone || '').trim();
     const cleanWhatsapp = gated ? '' : String(bizData.whatsapp || bizData.phone || '').replace(/[^0-9]/g, '');
 
-    const { minPriceKES, maxPriceKES, topBookingItems } = extractPriceBounds(bizData);
+    const { minPriceKES, maxPriceKES, topBookingItems, catalogItems } = extractPriceBounds(bizData);
     const bookingsEnabled = !gated && bizData.bookingsEnabled === true && Boolean(bizData.ownerUid);
+    const commerceMode = inferCommerceModeQuick(bizData.commerceMode, nicheSlug, nicheDisplay);
+    const paymentSummary = extractPaymentAndDeliveryMeta(bizData);
 
     const services = Array.isArray(bizData.services) ? bizData.services.filter(Boolean) : [];
     const nicheFeatures = flattenNicheSpecific(bizData.nicheSpecific);
@@ -710,8 +767,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       ? ' (Hindi town in Lamu County, Kenya)'
       : (locMeta.county ? ` (${locMeta.county}, Kenya)` : ', Kenya');
 
-    const bookingText = topBookingItems.length
-      ? topBookingItems.map(i => `${i.name}${i.priceKES > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`).join('; ')
+    const bookingText = catalogItems.length
+      ? catalogItems.slice(0, 25).map(i => `${i.name}${i.priceKES > 0 ? `: KES ${i.priceKES}${i.priceUnit ? ' ' + i.priceUnit : ''}` : ''}`).join('; ')
       : '';
 
     const priceLine = minPriceKES > 0
@@ -724,16 +781,18 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const factSheet = [
       `Name: ${bizData.name || 'Unnamed'}`,
-      `Category: ${nicheDisplay} | Location: ${locMeta.locationDisplay}${hindiHint}`,
+      `Category: ${nicheDisplay} | Location: ${locMeta.locationDisplay}${hindiHint} | Mode: ${commerceMode}`,
       `Page URL: ${BASE_URL}${url}`,
-      `Price: ${priceLine} | Bookings Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
-      bookingText ? `Bookable Items/Prices: ${bookingText}` : '',
+      `Price: ${priceLine} | Storefront Enabled: ${bookingsEnabled ? 'Yes' : 'No'} | Status: ${gated ? 'Gated/Lapsed' : 'Active'}`,
+      bookingText ? `Catalog Items/Prices: ${bookingText}` : '',
       allFeatures.length ? `Features: ${allFeatures.slice(0, 14).join(', ')}` : '',
       rawDesc ? `Summary: ${rawDesc.slice(0, 260)}` : '',
       rawStory ? `Owner Story: ${rawStory.slice(0, 220)}` : '',
       rawDirections ? `Directions: ${rawDirections.slice(0, 140)}` : '',
       contactLine
     ].filter(Boolean).join('\n');
+
+    const catalogTextForSearch = catalogItems.map(i => `${i.name} ${i.category} ${i.description}`).join(' ');
 
     const semanticSourceText = [
       bizData.name || '',
@@ -744,7 +803,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       bizData.priceCategory || '',
       minPriceKES > 0 ? `price KES ${minPriceKES} ${maxPriceKES}` : '',
       allFeatures.join(' '),
-      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      catalogTextForSearch,
       rawDesc,
       rawStory.slice(0, 300),
       rawDirections
@@ -759,12 +818,13 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       locMeta.locationAliases.join(' '),
       bizData.priceCategory,
       allFeatures.join(' '),
-      topBookingItems.map(i => `${i.name} ${i.category}`).join(' '),
+      catalogTextForSearch,
       rawDesc,
-      bookingsEnabled ? 'book booking reserve' : ''
+      paymentSummary.serviceMode,
+      bookingsEnabled ? 'book booking order buy marketplace' : ''
     ].join(' '));
 
-    const searchTokens = expandWithSynonyms(baseTokens, 150);
+    const searchTokens = expandWithSynonyms(baseTokens, 180);
     const embeddingHash = crypto.createHash('sha256').update(semanticSourceText).digest('hex');
 
     return {
@@ -789,6 +849,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
         maxPriceKES,
         priceCategory: String(bizData.priceCategory || '').trim(),
         bookingsEnabled,
+        commerceMode,
+        paymentSummary,
         verified: bizData.verified === true,
         isGated: gated,
         directoryPosition: Number.isFinite(Number(bizData.directoryPosition)) ? Number(bizData.directoryPosition) : 100,
@@ -796,6 +858,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
         phoneDisplay,
         whatsapp: cleanWhatsapp,
         topBookingItems,
+        catalogItems: gated ? [] : catalogItems,
         searchTokens,
         factSheet,
         embeddingHash,
@@ -1076,7 +1139,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     await rebuildDirectoryOverview();
 
     await db.collection('system').doc('semantic_index').set({
-      mode: 'hybrid_searchIndex_v1',
+      mode: 'hybrid_searchIndex_v2_marketplace',
       lastUpdated: new Date().toISOString(),
       totalDirectories: publishedDirCount,
       listingsIndexed,
@@ -1136,8 +1199,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     }
 
     let maxPriceKES = null;
-    const kMatch = combined.match(/(?:under|below|less than|max|budget|chini ya)\s*(?:kes|ksh)?\s*(\d+(?:\.\d+)?)\s*k\b/i);
-    const numMatch = combined.match(/(?:under|below|less than|max|budget|chini ya)\s*(?:kes|ksh)?\s*([\d,]{3,7})\b/i);
+    const kMatch = combined.match(/(?:under|below|less than|max|budget|around|chini ya)\s*(?:kes|ksh)?\s*(\d+(?:\.\d+)?)\s*k\b/i);
+    const numMatch = combined.match(/(?:under|below|less than|max|budget|around|chini ya)\s*(?:kes|ksh)?\s*([\d,]{3,7})\b/i);
     if (kMatch) {
       maxPriceKES = Math.round(parseFloat(kMatch[1]) * 1000);
     } else if (numMatch) {
@@ -1151,7 +1214,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     if (isPureGreeting) intentType = 'greeting_or_vague';
     else if (needsGlobalOverview) intentType = 'overview';
 
-    const standaloneQuery = recentUserText && /^(what|how|which|where|and|their|those|that|it|any|do they|price|contact|whatsapp|phone|number|bei|wapi|mko)\b/i.test(raw)
+    const standaloneQuery = recentUserText && /^(what|how|which|where|and|their|those|that|it|any|do they|price|contact|whatsapp|phone|number|bei|wapi|mko|cheaper|deliver)\b/i.test(raw)
       ? `${recentUserText} — ${normalizedRaw}`
       : normalizedRaw;
 
@@ -1237,7 +1300,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       ? history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
       : 'None';
 
-    const prompt = `You are a fast search query parser for Kedirectory (Kenya business & accommodation directory).
+    const prompt = `You are a fast search query parser for Kedirectory (Kenya business directory & local marketplace).
 ACTIVE TOWNS: ${knownLocations || 'Hindi, Lamu, Mombasa, Nairobi'}
 ACTIVE CATEGORIES: ${knownNiches || 'Guesthouse, Hotel, Apartment, Restaurant, School, Health'}
 
@@ -1249,14 +1312,14 @@ CURRENT MESSAGE: "${question}"
 RULES:
 1. Classify intentType:
    - "greeting_or_vague": pure greeting ("hi", "hello", "habari") or no town, no category, and no business name ("I need help").
-   - "overview": ONLY when asking generally which towns/counties/categories Kedirectory covers, total site counts, or how Kedirectory works (e.g. "what towns do you cover?"). NEVER use "overview" when the user asks about a specific service, category, or business in a town!
-   - "broad_needs_clarification": user mentions ONLY a large city (e.g. Mombasa, Nairobi) with >12 listings and NO service/category/neighborhood/budget/amenity, OR asks for a category with NO town at all when many towns exist. (Do NOT use this if RECENT CHAT already asked a clarifying question!)
-   - "search": specific town/area + category/service (including "is there a [service] in [town]?" or "any [category] in [town]?"), specific business name, budget, amenity, or follow-up question.
-2. Set hasSpecificNameOrContact=true if user names a specific business or asks for phone/WhatsApp/booking of a specific place.
+   - "overview": ONLY when asking generally which towns/counties/categories Kedirectory covers, total site counts, or how Kedirectory works (e.g. "what towns do you cover?"). NEVER use "overview" when the user asks about a specific service, product, category, or business in a town!
+   - "broad_needs_clarification": user mentions ONLY a large city (e.g. Mombasa, Nairobi) with >12 listings and NO service/product/category/neighborhood/budget/amenity, OR asks for a category with NO town at all when many towns exist. (Do NOT use this if RECENT CHAT already asked a clarifying question!)
+   - "search": specific town/area + category/service/product (including "is there a [service] in [town]?" or "any [category] in [town]?"), specific business name, budget, amenity, or follow-up question.
+2. Set hasSpecificNameOrContact=true if user names a specific business or asks for phone/WhatsApp/booking/order of a specific place.
 3. Resolve follow-up pronouns ("their WhatsApp", "Mtwapa", "which has Wi-Fi?") using RECENT CHAT into a clear standaloneQuery.
 4. Fix spelling/mobile typos (e.g. "gethuse in hidi" -> "guesthouse in Hindi, Lamu County").
 5. CRITICAL: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya — NEVER Hindi language and NEVER Malindi.
-6. Translate Swahili/Sheng terms (malazi=guesthouse, choma=restaurant, bei nafuu=budget, daktari=clinic, shule=school, kinyozi=barbershop).
+6. Translate Swahili/Sheng terms (malazi=guesthouse, choma=restaurant, bei nafuu=budget, daktari=clinic, shule=school, kinyozi=barbershop, saruji=cement, viatu=shoes).
 7. Pick matching town slug from ACTIVE TOWNS (or null) and category slug from ACTIVE CATEGORIES (or null).
 8. Extract maxPriceKES integer if budget cap given (e.g. "under 3k" -> 3000), else null.
 9. Provide 6-12 clean lowercase keywords (synonyms included, NO stopwords).
@@ -1329,10 +1392,10 @@ VISITOR MESSAGE: "${question}"
 DETECTED INTENT: "${rewritten.intentType}" (${rewritten.standaloneQuery})
 
 INSTRUCTIONS:
-1. LANGUAGE & TONE: Understand English, Swahili, and Sheng naturally and mirror the visitor's warmth respectfully.
-2. If the visitor greeted you or was vague, welcome them warmly and ask what business/accommodation they need and in which town (mention 2-4 real active towns/categories from the Coverage Map).
+1. LANGUAGE & TONE: Understand English, Swahili, and Sheng naturally and mirror the visitor's warmth respectfully. Do NOT repeat "Karibu!" if conversation has already started.
+2. If the visitor greeted you or was vague, greet briefly once and ask what business, product, or stay they need and in which town (mention 2-4 real active towns/categories from the Coverage Map).
 3. If the visitor asked which towns, counties, or categories you cover (or counts), organize the reply clearly with a short line + clean bullet rows using the exact URLs from Active Directories and Standalone Business Pages ("• <a href="${BASE_URL}/...">Name</a>").
-4. If the query is too broad, ask ONE short, helpful clarifying question (preferred area/neighborhood or budget in KES) referencing ONLY real towns/categories from the Coverage Map.
+4. If the query is too broad, ask ONE short, helpful clarifying question (preferred town/estate or budget in KES) referencing ONLY real towns/categories from the Coverage Map.
 5. NEVER invent listings, phone numbers, prices, URLs, or towns not in the Coverage Map. Never output raw markdown headings like ###.
 6. LOCATION CLARITY: "Hindi" ALWAYS refers to Hindi town in Lamu County, Kenya. ALWAYS write in English (or Swahili/Sheng if the visitor used Swahili/Sheng), never in the Hindi language.`;
 
@@ -1428,7 +1491,7 @@ INSTRUCTIONS:
 
     if (tokenQueryList.length > 0) {
       tasks.push(
-        colRef.where('searchTokens', 'array-contains-any', tokenQueryList).limit(30).get()
+        colRef.where('searchTokens', 'array-contains-any', tokenQueryList).limit(35).get()
       );
     }
 
@@ -1609,7 +1672,7 @@ VISITOR QUESTION: "${question}"
 INTERPRETED INTENT: "${rewritten.standaloneQuery}"
 
 STRICT FORMATTING & CONVERSATIONAL RULES:
-1. TONE & LANGUAGE: Understand English, Swahili, and Sheng naturally and mirror the visitor's conversational tone warmly without sounding robotic.
+1. TONE & LANGUAGE: Understand English, Swahili, and Sheng naturally and mirror the visitor's conversational tone warmly without sounding robotic. Do NOT start with "Karibu!" after the first message.
 2. SOURCE OF TRUTH: Answer using ONLY the facts provided above. NEVER invent phone numbers, prices, amenities, or URLs.
 3. ORGANIZED VISUAL OUTPUT:
    - Start with 1 short, clear direct sentence.
@@ -1620,7 +1683,7 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
    - Phone: <a href="tel:...">...</a>
    - WhatsApp: <a href="https://wa.me/...">Chat on WhatsApp</a>
 5. STANDING GATE RULE: If a listing's Status is "Gated/Lapsed", NEVER reveal or guess any phone number, WhatsApp, or booking link for it — state that contact details are temporarily unavailable and refer them to the Kedirectory Helpline at the bottom of the page.
-6. If real bookable item prices are listed (Bookable Items/Prices), mention them accurately in KES.
+6. If real bookable item prices are listed (Catalog Items/Prices), mention them accurately in KES.
 7. If there is no good match above, politely say we don't have an exact match yet and suggest a nearby town or category from the Directory Overview Map with clickable links.
 8. LOCATION CLARITY: "Hindi" ALWAYS refers to the town of Hindi in Lamu County, Kenya. Never mention or write in the Hindi language.`;
 
@@ -1628,6 +1691,284 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
       isJson: false,
       temperature: 0.3,
       timeoutMs: 25000
+    });
+
+    return { answer: String(answer || '').trim() };
+  }
+
+  // =========================================================================
+  // 7. MARKETPLACE SHOPKEEPER SALESPERSON AI (NATURAL, GROUNDED, MAX 3 PICKS)
+  // =========================================================================
+  function buildPaymentTermsLabel(doc) {
+    const ps = doc.paymentSummary || {};
+    const parts = [];
+    if (ps.payOnArrival !== false) parts.push('Pay on delivery/arrival');
+    if (ps.directMpesa) parts.push('Direct M-Pesa');
+    else if (ps.payAfterConfirm !== false) parts.push('Pay after confirmation');
+    if (ps.serviceMode) parts.push(ps.serviceMode);
+    return parts.join(' • ') || 'Direct to business (0% commission)';
+  }
+
+  function scoreMarketplaceItems(docs, rewritten, buyerLocationSlug) {
+    const rawTokens = normalizeTextTokens(rewritten.standaloneQuery);
+    const expandedTokens = expandWithSynonyms(rawTokens, 40);
+    const tokenSet = new Set(expandedTokens);
+    const rawSet = new Set(rawTokens);
+
+    const locAliasSet = new Set(
+      buyerLocationSlug
+        ? (LOCATION_ALIASES[buyerLocationSlug] || [buyerLocationSlug]).flatMap(a => normalizeTextTokens(a))
+        : []
+    );
+    const productTokens = rawTokens.filter(t => !locAliasSet.has(t) && !['near', 'me', 'cheap', 'cheaper', 'cheapest', 'under', 'below', 'deliver', 'delivery', 'pay'].includes(t));
+    const productExpanded = new Set(expandWithSynonyms(productTokens, 40));
+
+    const itemMatches = [];
+    const fallbackShops = [];
+
+    for (const d of docs) {
+      if (!d || d.isGated) continue;
+
+      const isExactLoc = buyerLocationSlug && d.locationSlug === buyerLocationSlug;
+      const isNearbyLoc = buyerLocationSlug && !isExactLoc && Array.isArray(d.locationAliases) && d.locationAliases.includes(buyerLocationSlug);
+      const locBonus = isExactLoc ? 25 : (isNearbyLoc ? 8 : (buyerLocationSlug ? -10 : 0));
+
+      const items = Array.isArray(d.catalogItems) && d.catalogItems.length > 0
+        ? d.catalogItems
+        : (Array.isArray(d.topBookingItems) ? d.topBookingItems : []);
+
+      if (d.bookingsEnabled && items.length > 0) {
+        let bestItemForShop = null;
+        let bestItemScore = -999;
+
+        for (const it of items) {
+          const itemTokens = normalizeTextTokens(`${it.name} ${it.category} ${it.description || ''}`);
+          let matchHits = 0;
+          let exactHits = 0;
+
+          for (const t of itemTokens) {
+            if (productTokens.includes(t)) exactHits += 1;
+            if (productExpanded.has(t) || rawSet.has(t) || tokenSet.has(t)) matchHits += 1;
+          }
+
+          if (productTokens.length > 0 && matchHits === 0) {
+            // Check shop niche match if item name didn't overlap directly
+            const shopTokens = new Set(Array.isArray(d.searchTokens) ? d.searchTokens : []);
+            const shopHit = productTokens.some(pt => shopTokens.has(pt));
+            if (!shopHit) continue;
+          }
+
+          let score = (exactHits * 12) + (matchHits * 4) + locBonus;
+
+          if (rewritten.maxPriceKES && it.priceKES > 0) {
+            if (it.priceKES <= rewritten.maxPriceKES) score += 14;
+            else score -= 18;
+          }
+          if (rewritten.wantsDelivery && /deliver/i.test(d.paymentSummary?.serviceMode || '')) {
+            score += 8;
+          }
+          if (rewritten.wantsPayOnDelivery && d.paymentSummary?.payOnArrival !== false) {
+            score += 8;
+          }
+          if (it.photo) score += 3;
+          if (it.priceKES > 0) score += 4;
+
+          if (score > bestItemScore) {
+            bestItemScore = score;
+            bestItemForShop = it;
+          }
+        }
+
+        if (bestItemForShop) {
+          itemMatches.push({
+            shop: d,
+            item: bestItemForShop,
+            score: bestItemScore,
+            isExactLoc,
+            isNearbyLoc
+          });
+          continue;
+        }
+      }
+
+      // Directory / Non-catalog verified business fallback
+      const shopTokens = new Set(Array.isArray(d.searchTokens) ? d.searchTokens : []);
+      const shopOverlap = productTokens.filter(pt => shopTokens.has(pt)).length;
+      if (shopOverlap > 0 || (rewritten.niche && d.nicheSlug === rewritten.niche)) {
+        fallbackShops.push({
+          shop: d,
+          score: (shopOverlap * 8) + locBonus + (d.verified ? 4 : 0),
+          isExactLoc,
+          isNearbyLoc
+        });
+      }
+    }
+
+    itemMatches.sort((a, b) => b.score - a.score || (a.item.priceKES || 999999) - (b.item.priceKES || 999999));
+    fallbackShops.sort((a, b) => b.score - a.score);
+
+    // Assign clear human buyer labels to top 3 item picks
+    const topPicks = itemMatches.slice(0, 3);
+    if (topPicks.length >= 2) {
+      const priced = topPicks.filter(p => p.item.priceKES > 0).sort((a, b) => a.item.priceKES - b.item.priceKES);
+      const cheapest = priced[0];
+      topPicks.forEach((p, idx) => {
+        if (cheapest && p === cheapest) p.tag = 'Best Price';
+        else if (p.isNearbyLoc && !p.isExactLoc) p.tag = `Nearby (${p.shop.locationDisplay})`;
+        else if (idx === 0) p.tag = 'Top Match';
+        else p.tag = 'Great Option';
+      });
+    } else if (topPicks.length === 1) {
+      topPicks[0].tag = topPicks[0].isNearbyLoc && !topPicks[0].isExactLoc
+        ? `Closest Match (${topPicks[0].shop.locationDisplay})`
+        : 'Top Match';
+    }
+
+    return {
+      topItems: topPicks,
+      fallbackShops: fallbackShops.slice(0, 3)
+    };
+  }
+
+  async function answerMarketplaceQuery({ question, chatHistory = [], buyerTown = '' }) {
+    const overview = await getDirectoryOverview();
+    if (!overview) {
+      return {
+        answer: 'Our shop catalog is updating right now. Please try again in a moment.'
+      };
+    }
+
+    const history = cleanChatHistory(chatHistory, question);
+    const cleanBuyerTown = slugify(buyerTown || '');
+    const isNearMeAsk = /\b(near me|nearby|closest|around me|around here|karibu nami|hapa karibu)\b/i.test(question);
+
+    // Resolve location across current message, recent chat turns, and buyerTown filter
+    const rewritten = await rewriteUserQuery(question, history, overview);
+    let activeLoc = rewritten.location;
+    if (!activeLoc && cleanBuyerTown) {
+      const validLocs = new Set((overview.locations || []).map(l => l.slug));
+      if (validLocs.has(cleanBuyerTown)) activeLoc = cleanBuyerTown;
+    }
+
+    const wantsDelivery = /\b(deliver|delivery|peleka|boda|shipping|send)\b/i.test(rewritten.standaloneQuery);
+    const wantsPayOnDelivery = /\b(pay on delivery|cash on delivery|on arrival|lipa baadaye)\b/i.test(rewritten.standaloneQuery);
+    rewritten.wantsDelivery = wantsDelivery;
+    rewritten.wantsPayOnDelivery = wantsPayOnDelivery;
+    if (activeLoc) rewritten.location = activeLoc;
+
+    // Pure greeting
+    if (rewritten.intentType === 'greeting_or_vague' && !cleanBuyerTown) {
+      const sampleTowns = (overview.locations || []).slice(0, 4).map(l => l.name).join(', ');
+      return {
+        answer: `What are you looking to buy or book today? Tell me the item and your town${sampleTowns ? ` (e.g. ${sampleTowns})` : ''} and I'll find real prices and trusted local shops for you.`
+      };
+    }
+
+    // "Near me" without any known town yet -> warm natural ask
+    if (isNearMeAsk && !activeLoc) {
+      const sampleTowns = (overview.locations || []).slice(0, 5).map(l => l.name).join(', ');
+      return {
+        answer: `Which town or estate are you in right now? Tell me your area${sampleTowns ? ` (for example: ${sampleTowns})` : ''} so I show you the closest shops and prices.`
+      };
+    }
+
+    // Retrieve candidates from searchIndex (including active Marketplace stores + town fallback)
+    const [vectorRes, keywordRes, storeSnap] = await Promise.allSettled([
+      runVectorArm(rewritten),
+      runKeywordArm(rewritten),
+      activeLoc
+        ? db.collection('searchIndex')
+            .where('locationSlug', '==', activeLoc)
+            .where('bookingsEnabled', '==', true)
+            .limit(40)
+            .get()
+        : db.collection('searchIndex')
+            .where('bookingsEnabled', '==', true)
+            .limit(60)
+            .get()
+    ]);
+
+    const mergedMap = new Map();
+    if (vectorRes.status === 'fulfilled') vectorRes.value.forEach(d => mergedMap.set(d.id, d));
+    if (keywordRes.status === 'fulfilled') keywordRes.value.forEach(d => { if (!mergedMap.has(d.id)) mergedMap.set(d.id, d); });
+    if (storeSnap.status === 'fulfilled') {
+      storeSnap.value.forEach(doc => {
+        if (!mergedMap.has(doc.id)) mergedMap.set(doc.id, { id: doc.id, ...doc.data() });
+      });
+    }
+
+    const { topItems, fallbackShops } = scoreMarketplaceItems(Array.from(mergedMap.values()), rewritten, activeLoc);
+
+    const historyText = history.length > 0
+      ? 'RECENT CHAT:\n' + history.map(m => `${m.role === 'user' ? 'Buyer' : 'Assistant'}: ${m.text}`).join('\n') + '\n\n'
+      : '';
+
+    const candidateLines = topItems.map((pick, idx) => {
+      const s = pick.shop;
+      const it = pick.item;
+      const priceStr = it.priceKES > 0
+        ? `KES ${it.priceKES.toLocaleString('en-KE')}${it.priceUnit ? ' ' + it.priceUnit : ''}`
+        : 'Ask shop for quote';
+      const orderUrl = `${BASE_URL}${s.url}?item=${encodeURIComponent(it.id)}#shop`;
+      const profileUrl = `${BASE_URL}${s.url}`;
+      const waText = encodeURIComponent(`Hi ${s.name}, I saw ${it.name}${it.priceKES > 0 ? ' (KES ' + it.priceKES + ')' : ''} on Kedirectory. Is it available?`);
+      const waLink = s.whatsapp ? `https://wa.me/${s.whatsapp}?text=${waText}` : '';
+      const modeAction = s.commerceMode === 'booking' ? 'Book' : 'Order';
+
+      return [
+        `[Option ${idx + 1} — ${pick.tag}]`,
+        `Item: ${it.name} (${priceStr})`,
+        `Shop: ${s.name} in ${s.locationDisplay}`,
+        `Payment & Service: ${buildPaymentTermsLabel(s)}`,
+        `${modeAction} Link: ${orderUrl}`,
+        `Profile Link: ${profileUrl}`,
+        waLink ? `WhatsApp Link: ${waLink}` : ''
+      ].filter(Boolean).join('\n');
+    }).join('\n\n');
+
+    const fallbackLines = fallbackShops.map((f, idx) => {
+      const s = f.shop;
+      const profileUrl = `${BASE_URL}${s.url}`;
+      const waText = encodeURIComponent(`Hi ${s.name}, I found you on Kedirectory and I'm inquiring about availability and prices.`);
+      const waLink = s.whatsapp ? `https://wa.me/${s.whatsapp}?text=${waText}` : '';
+      return [
+        `[Directory Shop ${idx + 1}]`,
+        `Shop: ${s.name} (${s.nicheDisplay}) in ${s.locationDisplay}`,
+        `Profile Link: ${profileUrl}`,
+        s.phoneDisplay ? `Phone: tel:${s.phone}` : '',
+        waLink ? `WhatsApp Link: ${waLink}` : ''
+      ].filter(Boolean).join('\n');
+    }).join('\n\n');
+
+    const knownTownsLine = (overview.locations || []).slice(0, 12).map(l => l.name).join(', ');
+
+    const prompt = `You are a sharp, warm, natural Kenyan shopkeeper & personal shopper on Kedirectory Marketplace.
+${historyText}BUYER MESSAGE: "${question}"
+BUYER TOWN CONTEXT: ${activeLoc || 'Not specified yet'}
+
+VERIFIED MARKETPLACE OPTIONS (USE ONLY THESE — NEVER INVENT PRICES OR LINKS):
+${candidateLines || 'No fixed-price catalog items matched directly.'}
+
+${(!topItems.length && fallbackLines) ? `VERIFIED LOCAL SHOPS IN DIRECTORY:\n${fallbackLines}\n` : ''}
+ACTIVE TOWNS ON KEDIRECTORY: ${knownTownsLine}
+
+STRICT CONVERSATIONAL & SALES RULES:
+1. NATURAL HUMAN TONE: NEVER start with "Karibu!", "Hello!", "Certainly!", or robotic filler. Talk directly and helpfully like a smart Kenyan shop assistant. Mirror English, Swahili, or Sheng naturally.
+2. ULTRA-CONCISE (MOBILE FRIENDLY): Keep the entire reply crisp and scannable (1 short opening line + max 3 bulleted options). No long essays, no ### markdown headings.
+3. FOR EACH OPTION (UP TO 3), INCLUDE ON 1–2 CLEAN LINES:
+   - Label + Item & exact KES Price + Shop & Town
+   - Short payment terms (e.g. "Pay on delivery / direct M-Pesa")
+   - Exact clickable links from above: <a href="...">Order / Book</a> (or <a href="...">Profile</a>) and <a href="https://wa.me/...">WhatsApp</a>
+4. ZERO DEAD ENDS:
+   - If VERIFIED MARKETPLACE OPTIONS is empty but VERIFIED LOCAL SHOPS IN DIRECTORY has matches, say briefly that no fixed price is listed online yet and offer those verified shops to WhatsApp/Call directly.
+   - If neither matched and no town was given, politely ask which town they're in (mentioning 2–3 real active towns).
+   - If neither matched for a specific town, honestly say we don't have that item listed there yet and invite them to try a nearby town or category.
+5. LOCATION CLARITY: "Hindi" ALWAYS means Hindi town in Lamu County, Kenya. Never write in the Hindi language.`;
+
+    const answer = await callTaskAI('chat_reply', prompt, {
+      isJson: false,
+      temperature: 0.3,
+      timeoutMs: 22000
     });
 
     return { answer: String(answer || '').trim() };
@@ -1641,6 +1982,7 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     syncSingleDirectory,
     syncSingleBusiness,
     answerHomepageQuery,
+    answerMarketplaceQuery,
     stripPhones
   };
 };
