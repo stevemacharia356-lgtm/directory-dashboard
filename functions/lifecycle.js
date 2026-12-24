@@ -1,8 +1,9 @@
-// Admin Notifications (Dashboard + SMS), Owner Notifications, Daily Lifecycle SMS, M-Pesa Auto-Matcher & Directory Opportunity Detector
+// Admin Notifications (Dashboard + SMS), Owner Notifications, Welcome SMS Gift, Daily Lifecycle SMS, M-Pesa Auto-Matcher & Directory Opportunity Detector
 const crypto = require('crypto');
 
 const DEFAULT_ADMIN_PHONE = '+254741986556';
 const DEFAULT_SMS_PRICE_KES = 1.00;
+const WELCOME_SMS_COUNT = 20;
 const DEFAULT_ANNUAL_PRICE_KES = 2000;
 const STALE_BOOKING_DAYS = 14;
 
@@ -16,7 +17,8 @@ const DEFAULT_ADMIN_SMS_EVENTS = [
   'directory_opportunity',
   'creation_failed',
   'broken_asset_detected',
-  'mpesa_auto_approved'
+  'mpesa_auto_approved',
+  'hot_lead_milestone'
 ];
 
 const DEFAULT_ADMIN_ALERT_SETTINGS = {
@@ -128,40 +130,25 @@ function parseKenyaMpesaSmsText(rawText) {
   const input = String(rawText || '').trim();
   if (!input) return [];
 
-  const chunks = input
-    .split(/\n+/)
-    .map(l => l.trim())
-    .filter(Boolean);
-
+  const chunks = input.split(/\n+/).map(l => l.trim()).filter(Boolean);
   const parsed = [];
   const seenCodes = new Set();
 
   for (const line of chunks) {
     const codeMatch = line.match(/\b([A-Z0-9]{8,14})\s+Confirmed\b/i);
     if (!codeMatch) continue;
-
     const amtMatch = line.match(/\b(?:Ksh|KES)\.?\s*([\d,]+(?:\.\d{1,2})?)/i);
     if (!amtMatch) continue;
-
     const amountKES = roundMoney(amtMatch[1].replace(/,/g, ''));
     if (!Number.isFinite(amountKES) || amountKES <= 0) continue;
-
     const mpesaCode = codeMatch[1].toUpperCase();
     if (seenCodes.has(mpesaCode)) continue;
     seenCodes.add(mpesaCode);
 
     const phoneMatch = line.match(/(?:\+?254|0)[17]\d{8}/);
     const senderPhone = phoneMatch ? phoneMatch[0] : '';
-
     const isReceived = /\breceived\b|\bfrom\b/i.test(line) && !/\bpaid to\b|\bsent to\b|\bbought\b/i.test(line);
-
-    parsed.push({
-      mpesaCode,
-      amountKES,
-      senderPhone,
-      isReceived,
-      rawLine: line.slice(0, 300)
-    });
+    parsed.push({ mpesaCode, amountKES, senderPhone, isReceived, rawLine: line.slice(0, 300) });
   }
 
   return parsed;
@@ -180,8 +167,56 @@ module.exports = function createLifecycleModule({
   const db = admin.firestore();
 
   // =========================================================================
-  // 1. NOTIFICATION HELPERS (ADMIN + SMS, OWNER, WORKER)
+  // 1. NOTIFICATION HELPERS + ONE-TIME 20 FREE WELCOME SMS CREDIT
   // =========================================================================
+  async function creditWelcomeSmsIfEligible({ ownerUid, ownerEmail = '', sourceLabel = 'approved business' }) {
+    const cleanUid = String(ownerUid || '').trim();
+    if (!cleanUid) return { credited: false, reason: 'missing_uid' };
+
+    const nowIso = new Date().toISOString();
+    const walletRef = db.collection('wallets').doc(cleanUid);
+
+    return db.runTransaction(async (t) => {
+      const wDoc = await t.get(walletRef);
+      const wData = wDoc.exists ? (wDoc.data() || {}) : {};
+      if (wData.welcomeSmsCredited === true) {
+        return { credited: false, alreadyCredited: true, balanceKES: roundMoney(wData.balanceKES) };
+      }
+
+      const smsPriceKES = Number(wData.smsPriceKES) > 0 ? Number(wData.smsPriceKES) : DEFAULT_SMS_PRICE_KES;
+      const creditAmt = roundMoney(WELCOME_SMS_COUNT * smsPriceKES);
+      const updatedBal = roundMoney((Number(wData.balanceKES) || 0) + creditAmt);
+
+      t.set(walletRef, {
+        ownerUid: cleanUid,
+        ownerEmail: wData.ownerEmail || ownerEmail || '',
+        balanceKES: updatedBal,
+        smsPriceKES,
+        smsSentThisMonth: Number(wData.smsSentThisMonth || 0),
+        monthKey: wData.monthKey || nowIso.slice(0, 7),
+        lowWalletAlertSent: false,
+        welcomeSmsCredited: true,
+        welcomeSmsCreditedAt: nowIso,
+        welcomeSmsCount: WELCOME_SMS_COUNT,
+        updatedAt: nowIso,
+        createdAt: wData.createdAt || nowIso
+      }, { merge: true });
+
+      const txRef = db.collection('walletTransactions').doc();
+      t.set(txRef, {
+        ownerUid: cleanUid,
+        type: 'credit',
+        amountKES: creditAmt,
+        balanceAfterKES: updatedBal,
+        description: `Welcome gift: ${WELCOME_SMS_COUNT} free order/booking SMS alerts (${sourceLabel})`,
+        refId: `WELCOME-SMS-${cleanUid.slice(0, 8)}`,
+        createdAt: nowIso
+      });
+
+      return { credited: true, creditAmt, smsCount: WELCOME_SMS_COUNT, balanceKES: updatedBal };
+    });
+  }
+
   async function createAdminNotification({
     type,
     title,
@@ -217,7 +252,6 @@ module.exports = function createLifecycleModule({
 
     const ref = await db.collection('adminNotifications').add(docData);
 
-    // Send SMS alert automatically using adminConfig/alerts (defaults ON for major events)
     try {
       const cfgSnap = await db.collection('adminConfig').doc('alerts').get();
       const cfg = cfgSnap.exists
@@ -242,14 +276,7 @@ module.exports = function createLifecycleModule({
     return ref.id;
   }
 
-  async function createOwnerNotification({
-    ownerUid,
-    type,
-    targetType = null,
-    targetId = null,
-    message,
-    errorDetail = null
-  }) {
+  async function createOwnerNotification({ ownerUid, type, targetType = null, targetId = null, message, errorDetail = null }) {
     if (!ownerUid) return null;
     const nowIso = new Date().toISOString();
     const ref = await db.collection('ownerNotifications').add({
@@ -266,16 +293,7 @@ module.exports = function createLifecycleModule({
     return ref.id;
   }
 
-  async function createWorkerNotification({
-    workerUid,
-    type,
-    targetType = null,
-    directoryId = null,
-    targetId = null,
-    targetName = '',
-    message,
-    errorDetail = null
-  }) {
+  async function createWorkerNotification({ workerUid, type, targetType = null, directoryId = null, targetId = null, targetName = '', message, errorDetail = null }) {
     if (!workerUid) return null;
     const nowIso = new Date().toISOString();
     const ref = await db.collection('workerNotifications').add({
@@ -358,20 +376,13 @@ module.exports = function createLifecycleModule({
         actionTab: 'wallet'
       }).catch(e => console.warn('onWalletTopUpCreatedNotifyAdmin error:', e.message));
     });
-
-  // =========================================================================
+// =========================================================================
   // 3. ADMIN & OWNER NOTIFICATION CALLABLES
   // =========================================================================
   const adminListNotifications = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const limitCount = Math.min(100, Math.max(10, Number(data?.limit || 50)));
-    const snap = await db.collection('adminNotifications')
-      .orderBy('createdAt', 'desc')
-      .limit(limitCount)
-      .get();
-
+    const snap = await db.collection('adminNotifications').orderBy('createdAt', 'desc').limit(limitCount).get();
     const notifications = [];
     let unreadCount = 0;
     snap.forEach(doc => {
@@ -383,12 +394,9 @@ module.exports = function createLifecycleModule({
   });
 
   const adminMarkNotificationRead = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const { notificationId, markAll = false } = data || {};
     const nowIso = new Date().toISOString();
-
     if (markAll) {
       const snap = await db.collection('adminNotifications').where('read', '==', false).limit(200).get();
       if (!snap.empty) {
@@ -398,57 +406,34 @@ module.exports = function createLifecycleModule({
       }
       return { success: true, updated: snap.size };
     }
-
-    if (!notificationId) {
-      throw new functions.https.HttpsError('invalid-argument', 'notificationId or markAll is required.');
-    }
-    await db.collection('adminNotifications').doc(String(notificationId)).update({
-      read: true,
-      readAt: nowIso
-    });
+    if (!notificationId) throw new functions.https.HttpsError('invalid-argument', 'notificationId or markAll is required.');
+    await db.collection('adminNotifications').doc(String(notificationId)).update({ read: true, readAt: nowIso });
     return { success: true };
   });
 
   const adminGetAlertSettings = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const snap = await db.collection('adminConfig').doc('alerts').get();
     const d = snap.exists ? { ...DEFAULT_ADMIN_ALERT_SETTINGS, ...snap.data() } : DEFAULT_ADMIN_ALERT_SETTINGS;
     return { success: true, settings: d };
   });
 
   const adminSaveAlertSettings = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const allowedEvents = new Set(DEFAULT_ADMIN_SMS_EVENTS);
     const rawPhone = String(data?.adminPhone || DEFAULT_ADMIN_PHONE).trim();
     const normalizedPhone = normalizeKenyaPhoneE164(rawPhone) || DEFAULT_ADMIN_PHONE;
     const smsEvents = Array.isArray(data?.smsEvents)
       ? data.smsEvents.filter(e => allowedEvents.has(String(e)))
       : DEFAULT_ADMIN_SMS_EVENTS;
-
-    const settings = {
-      smsEnabled: data?.smsEnabled !== false,
-      adminPhone: normalizedPhone,
-      smsEvents,
-      updatedAt: new Date().toISOString()
-    };
+    const settings = { smsEnabled: data?.smsEnabled !== false, adminPhone: normalizedPhone, smsEvents, updatedAt: new Date().toISOString() };
     await db.collection('adminConfig').doc('alerts').set(settings, { merge: true });
     return { success: true, settings };
   });
 
   const ownerListNotifications = functions.https.onCall(async (data, context) => {
-    if (!context.auth) {
-      throw new functions.https.HttpsError('unauthenticated', 'Login required.');
-    }
-    const snap = await db.collection('ownerNotifications')
-      .where('ownerUid', '==', context.auth.uid)
-      .orderBy('createdAt', 'desc')
-      .limit(30)
-      .get();
-
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
+    const snap = await db.collection('ownerNotifications').where('ownerUid', '==', context.auth.uid).orderBy('createdAt', 'desc').limit(30).get();
     const notifications = [];
     let unreadCount = 0;
     snap.forEach(doc => {
@@ -460,19 +445,12 @@ module.exports = function createLifecycleModule({
   });
 
   const ownerMarkNotificationRead = functions.https.onCall(async (data, context) => {
-    if (!context.auth) {
-      throw new functions.https.HttpsError('unauthenticated', 'Login required.');
-    }
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
     const { notificationId, markAll = false } = data || {};
     const uid = context.auth.uid;
     const nowIso = new Date().toISOString();
-
     if (markAll) {
-      const snap = await db.collection('ownerNotifications')
-        .where('ownerUid', '==', uid)
-        .where('read', '==', false)
-        .limit(100)
-        .get();
+      const snap = await db.collection('ownerNotifications').where('ownerUid', '==', uid).where('read', '==', false).limit(100).get();
       if (!snap.empty) {
         const batch = db.batch();
         snap.forEach(doc => batch.update(doc.ref, { read: true, readAt: nowIso }));
@@ -480,16 +458,11 @@ module.exports = function createLifecycleModule({
       }
       return { success: true, updated: snap.size };
     }
-
-    if (!notificationId) {
-      throw new functions.https.HttpsError('invalid-argument', 'notificationId is required.');
-    }
+    if (!notificationId) throw new functions.https.HttpsError('invalid-argument', 'notificationId is required.');
     const ref = db.collection('ownerNotifications').doc(String(notificationId));
     const snap = await ref.get();
     if (!snap.exists) throw new functions.https.HttpsError('not-found', 'Notification not found.');
-    if (snap.data().ownerUid !== uid && !isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Access denied.');
-    }
+    if (snap.data().ownerUid !== uid && !isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Access denied.');
     await ref.update({ read: true, readAt: nowIso });
     return { success: true };
   });
@@ -519,110 +492,49 @@ module.exports = function createLifecycleModule({
       const nSlug = slugify(b.nicheSlug || b.category || '');
       const lSlug = slugify(b.locationSlug || b.locationDisplay || b.location || '');
       if (!nSlug || !lSlug) return;
-
       const groupKey = `${nSlug}__${lSlug}`;
       const routeSlug = `${nSlug}-${lSlug}`;
       if (existingDirs.has(groupKey) || existingDirs.has(routeSlug)) return;
-
       if (!groups.has(groupKey)) {
-        groups.set(groupKey, {
-          key: groupKey,
-          suggestedSlug: routeSlug,
-          nicheSlug: nSlug,
-          nicheDisplay: b.nicheDisplay || b.category || nSlug,
-          locationSlug: lSlug,
-          locationDisplay: b.locationDisplay || b.location || lSlug,
-          county: b.county || '',
-          businesses: []
-        });
+        groups.set(groupKey, { key: groupKey, suggestedSlug: routeSlug, nicheSlug: nSlug, nicheDisplay: b.nicheDisplay || b.category || nSlug, locationSlug: lSlug, locationDisplay: b.locationDisplay || b.location || lSlug, county: b.county || '', businesses: [] });
       }
-      groups.get(groupKey).businesses.push({
-        id: doc.id,
-        name: b.name || '',
-        slug: b.slug || doc.id,
-        url: `/${b.routeDirectory || routeSlug}/${b.slug || doc.id}/`,
-        verified: b.verified === true
-      });
+      groups.get(groupKey).businesses.push({ id: doc.id, name: b.name || '', slug: b.slug || doc.id, url: `/${b.routeDirectory || routeSlug}/${b.slug || doc.id}/`, verified: b.verified === true });
     });
 
-    return Array.from(groups.values())
-      .filter(g => g.businesses.length >= minCount)
-      .map(g => ({ ...g, count: g.businesses.length }))
-      .sort((a, b) => b.count - a.count);
+    return Array.from(groups.values()).filter(g => g.businesses.length >= minCount).map(g => ({ ...g, count: g.businesses.length })).sort((a, b) => b.count - a.count);
   }
 
   const adminGetDirectoryOpportunities = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const minCount = Math.max(2, Number(data?.minCount || 3));
     const opportunities = await scanDirectoryOpportunities(minCount);
     return { success: true, opportunities };
   });
 
   const adminPromoteDirectoryOpportunity = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const nicheSlug = slugify(data?.nicheSlug || '');
     const locationSlug = slugify(data?.locationSlug || '');
-    if (!nicheSlug || !locationSlug) {
-      throw new functions.https.HttpsError('invalid-argument', 'nicheSlug and locationSlug are required.');
-    }
-
+    if (!nicheSlug || !locationSlug) throw new functions.https.HttpsError('invalid-argument', 'nicheSlug and locationSlug are required.');
     const dirSlug = `${nicheSlug}-${locationSlug}`;
     const dirRef = db.collection('directories').doc(dirSlug);
     const existing = await dirRef.get();
-    if (existing.exists) {
-      throw new functions.https.HttpsError('already-exists', `Directory "${dirSlug}" already exists.`);
-    }
+    if (existing.exists) throw new functions.https.HttpsError('already-exists', `Directory "${dirSlug}" already exists.`);
 
     const nicheSnap = await db.collection('nicheFields').doc(nicheSlug).get();
-    const nicheDisplay = (nicheSnap.exists && nicheSnap.data().nicheName)
-      ? nicheSnap.data().nicheName
-      : String(data?.nicheDisplay || nicheSlug.replace(/-/g, ' ')).replace(/\b\w/g, c => c.toUpperCase());
+    const nicheDisplay = (nicheSnap.exists && nicheSnap.data().nicheName) ? nicheSnap.data().nicheName : String(data?.nicheDisplay || nicheSlug.replace(/-/g, ' ')).replace(/\b\w/g, c => c.toUpperCase());
     const locationDisplay = String(data?.locationDisplay || locationSlug.replace(/-/g, ' ')).replace(/\b\w/g, c => c.toUpperCase());
     const county = String(data?.county || '').trim();
-
-    const bundle = await generateDirectoryContentBundle({
-      nicheDisplay,
-      locationDisplay,
-      county,
-      subCounty: ''
-    });
-
+    const bundle = await generateDirectoryContentBundle({ nicheDisplay, locationDisplay, county, subCounty: '' });
     const nowIso = new Date().toISOString();
     await dirRef.create({
-      directory: dirSlug,
-      nicheSlug,
-      nicheDisplay,
-      location: locationSlug,
-      locationDisplay,
-      county,
-      subCounty: '',
-      categoryTag: '',
-      locationDescription: bundle.locationDescription,
-      heroImage: '',
-      heroImageAlt: '',
-      heroImageStatus: 'pending',
-      status: 'published',
-      globalFaqs: bundle.globalFaqs,
-      listings: [],
-      promotedFromStandalone: true,
-      lastModified: nowIso,
-      lastEditedAt: nowIso,
-      createdAt: nowIso
+      directory: dirSlug, nicheSlug, nicheDisplay, location: locationSlug, locationDisplay, county, subCounty: '', categoryTag: '',
+      locationDescription: bundle.locationDescription, heroImage: '', heroImageAlt: '', heroImageStatus: 'pending',
+      status: 'published', globalFaqs: bundle.globalFaqs, listings: [], promotedFromStandalone: true,
+      lastModified: nowIso, lastEditedAt: nowIso, createdAt: nowIso
     });
-
-    if (typeof markBuildDirty === 'function') {
-      await markBuildDirty(`Promoted directory ${dirSlug}`);
-    }
-
-    return {
-      success: true,
-      directory: dirSlug,
-      message: `Created Directory Hub "${dirSlug}" with AI description & FAQs! Existing standalone businesses now link to it automatically.`
-    };
+    if (typeof markBuildDirty === 'function') await markBuildDirty(`Promoted directory ${dirSlug}`);
+    return { success: true, directory: dirSlug, message: `Created Directory Hub "${dirSlug}" with AI description & FAQs! Existing standalone businesses now link to it automatically.` };
   });
 
   // =========================================================================
@@ -631,55 +543,19 @@ module.exports = function createLifecycleModule({
   async function approveMatchedWalletTopUp(reqDoc, actorLabel) {
     const reqRef = reqDoc.ref;
     const nowIso = new Date().toISOString();
-
     return db.runTransaction(async (t) => {
       const freshReq = await t.get(reqRef);
       if (!freshReq.exists || freshReq.data().status !== 'pending') return null;
       const reqData = freshReq.data();
-
       const walletRef = db.collection('wallets').doc(reqData.ownerUid);
       const wDoc = await t.get(walletRef);
-      const wData = wDoc.exists ? wDoc.data() : {
-        ownerUid: reqData.ownerUid,
-        ownerEmail: reqData.ownerEmail || '',
-        balanceKES: 0,
-        smsPriceKES: DEFAULT_SMS_PRICE_KES,
-        smsSentThisMonth: 0,
-        monthKey: nowIso.slice(0, 7),
-        createdAt: nowIso
-      };
-
+      const wData = wDoc.exists ? wDoc.data() : { ownerUid: reqData.ownerUid, ownerEmail: reqData.ownerEmail || '', balanceKES: 0, smsPriceKES: DEFAULT_SMS_PRICE_KES, smsSentThisMonth: 0, monthKey: nowIso.slice(0, 7), createdAt: nowIso };
       const creditAmt = roundMoney(reqData.amountKES);
       const updatedBal = roundMoney((Number(wData.balanceKES) || 0) + creditAmt);
-
-      t.set(walletRef, {
-        ownerUid: reqData.ownerUid,
-        ownerEmail: wData.ownerEmail || reqData.ownerEmail || '',
-        balanceKES: updatedBal,
-        smsPriceKES: Number(wData.smsPriceKES) > 0 ? Number(wData.smsPriceKES) : DEFAULT_SMS_PRICE_KES,
-        lowWalletAlertSent: false,
-        lastTopUpAt: nowIso,
-        updatedAt: nowIso,
-        createdAt: wData.createdAt || nowIso
-      }, { merge: true });
-
+      t.set(walletRef, { ownerUid: reqData.ownerUid, ownerEmail: wData.ownerEmail || reqData.ownerEmail || '', balanceKES: updatedBal, smsPriceKES: Number(wData.smsPriceKES) > 0 ? Number(wData.smsPriceKES) : DEFAULT_SMS_PRICE_KES, lowWalletAlertSent: false, lastTopUpAt: nowIso, updatedAt: nowIso, createdAt: wData.createdAt || nowIso }, { merge: true });
       const txRef = db.collection('walletTransactions').doc();
-      t.set(txRef, {
-        ownerUid: reqData.ownerUid,
-        type: 'credit',
-        amountKES: creditAmt,
-        balanceAfterKES: updatedBal,
-        description: `Wallet top-up auto-matched (M-Pesa: ${reqData.mpesaReference || 'N/A'})`,
-        refId: reqData.mpesaReference || freshReq.id,
-        createdAt: nowIso
-      });
-
-      t.update(reqRef, {
-        status: 'approved',
-        approvedAt: nowIso,
-        approvedBy: actorLabel
-      });
-
+      t.set(txRef, { ownerUid: reqData.ownerUid, type: 'credit', amountKES: creditAmt, balanceAfterKES: updatedBal, description: `Wallet top-up auto-matched (M-Pesa: ${reqData.mpesaReference || 'N/A'})`, refId: reqData.mpesaReference || freshReq.id, createdAt: nowIso });
+      t.update(reqRef, { status: 'approved', approvedAt: nowIso, approvedBy: actorLabel });
       return { requestId: freshReq.id, ownerUid: reqData.ownerUid, amountKES: creditAmt, balanceKES: updatedBal };
     });
   }
@@ -688,11 +564,9 @@ module.exports = function createLifecycleModule({
     const reqRef = reqDoc.ref;
     const reqData = reqDoc.data();
     if (reqData.status !== 'pending') return null;
-
     const now = new Date();
     const oneYearLater = new Date(now);
     oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
-
     let workerToNotify = null;
 
     if (reqData.targetType === 'business' || reqData.directoryId === '__business__') {
@@ -700,64 +574,33 @@ module.exports = function createLifecycleModule({
       const bizRef = db.collection('businesses').doc(targetBizId);
       const bizDoc = await bizRef.get();
       if (!bizDoc.exists) return null;
-
       const oldBiz = bizDoc.data();
       let updatedBiz = { ...oldBiz };
       if (oldBiz.draft && typeof oldBiz.draft === 'object') {
         const { editedAt, editCount, ...draftFields } = oldBiz.draft;
-        const dirMeta = {
-          nicheDisplay: oldBiz.nicheDisplay || oldBiz.category || 'Business',
-          locationDisplay: oldBiz.locationDisplay || oldBiz.location || 'Kenya'
-        };
-        const res = await applyOwnerUpdateAndAI(oldBiz, draftFields, dirMeta, now);
+        const res = await applyOwnerUpdateAndAI(oldBiz, draftFields, { nicheDisplay: oldBiz.nicheDisplay || oldBiz.category || 'Business', locationDisplay: oldBiz.locationDisplay || oldBiz.location || 'Kenya' }, now);
         updatedBiz = syncBusinessMirrorFields(res.updatedListing);
         delete updatedBiz.draft;
       }
-
       const amountPaid = reqData.amountKES || (Number(updatedBiz.annualPriceKES) > 0 ? Number(updatedBiz.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES);
       const history = Array.isArray(updatedBiz.paymentHistory) ? updatedBiz.paymentHistory : [];
-
       updatedBiz.actionsLocked = false;
       updatedBiz.actionsUnlockedUntil = oneYearLater.toISOString();
       updatedBiz.lastPaymentApprovedAt = now.toISOString();
       updatedBiz.lastEditedAt = now.toISOString();
       updatedBiz.renewal7dNoticeSent = false;
       updatedBiz.expiredNoticeSent = false;
-      updatedBiz.paymentHistory = [
-        ...history,
-        {
-          requestId: reqDoc.id,
-          amount: amountPaid,
-          method: 'M-Pesa (Auto-Matched)',
-          mpesaReference: reqData.mpesaReference || '',
-          approvedAt: now.toISOString(),
-          approvedBy: actorLabel,
-          period: `${now.toISOString().slice(0, 10)} to ${oneYearLater.toISOString().slice(0, 10)}`
-        }
-      ];
-
+      updatedBiz.paymentHistory = [...history, { requestId: reqDoc.id, amount: amountPaid, method: 'M-Pesa (Auto-Matched)', mpesaReference: reqData.mpesaReference || '', approvedAt: now.toISOString(), approvedBy: actorLabel, period: `${now.toISOString().slice(0, 10)} to ${oneYearLater.toISOString().slice(0, 10)}` }];
       await bizRef.set(updatedBiz);
-      if (updatedBiz.createdByWorkerUid) {
-        workerToNotify = {
-          workerUid: updatedBiz.createdByWorkerUid,
-          targetType: 'business',
-          directoryId: '__business__',
-          targetId: targetBizId,
-          targetName: updatedBiz.name || reqData.listingName || 'Business'
-        };
-      }
+      if (updatedBiz.createdByWorkerUid) workerToNotify = { workerUid: updatedBiz.createdByWorkerUid, targetType: 'business', directoryId: '__business__', targetId: targetBizId, targetName: updatedBiz.name || reqData.listingName || 'Business' };
     } else {
       const dirRef = db.collection('directories').doc(reqData.directoryId);
       const dirDoc = await dirRef.get();
       if (!dirDoc.exists) return null;
-
       const dirData = dirDoc.data();
       const listings = [...(dirData.listings || [])];
-      const idx = listings.findIndex(
-        l => l.id === reqData.listingId || l.slug === reqData.listingId || (reqData.listingSlug && l.slug === reqData.listingSlug)
-      );
+      const idx = listings.findIndex(l => l.id === reqData.listingId || l.slug === reqData.listingId || (reqData.listingSlug && l.slug === reqData.listingSlug));
       if (idx === -1) return null;
-
       const oldListing = listings[idx];
       let updatedListing = { ...oldListing };
       if (oldListing.draft && typeof oldListing.draft === 'object') {
@@ -766,186 +609,89 @@ module.exports = function createLifecycleModule({
         updatedListing = res.updatedListing;
         delete updatedListing.draft;
       }
-
       const amountPaid = reqData.amountKES || (Number(updatedListing.annualPriceKES) > 0 ? Number(updatedListing.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES);
       const history = Array.isArray(updatedListing.paymentHistory) ? updatedListing.paymentHistory : [];
-
       updatedListing.actionsLocked = false;
       updatedListing.actionsUnlockedUntil = oneYearLater.toISOString();
       updatedListing.lastPaymentApprovedAt = now.toISOString();
       updatedListing.lastEditedAt = now.toISOString();
       updatedListing.renewal7dNoticeSent = false;
       updatedListing.expiredNoticeSent = false;
-      updatedListing.paymentHistory = [
-        ...history,
-        {
-          requestId: reqDoc.id,
-          amount: amountPaid,
-          method: 'M-Pesa (Auto-Matched)',
-          mpesaReference: reqData.mpesaReference || '',
-          approvedAt: now.toISOString(),
-          approvedBy: actorLabel,
-          period: `${now.toISOString().slice(0, 10)} to ${oneYearLater.toISOString().slice(0, 10)}`
-        }
-      ];
-
+      updatedListing.paymentHistory = [...history, { requestId: reqDoc.id, amount: amountPaid, method: 'M-Pesa (Auto-Matched)', mpesaReference: reqData.mpesaReference || '', approvedAt: now.toISOString(), approvedBy: actorLabel, period: `${now.toISOString().slice(0, 10)} to ${oneYearLater.toISOString().slice(0, 10)}` }];
       listings[idx] = updatedListing;
       await dirRef.update({ listings, lastEditedAt: now.toISOString() });
-
-      if (updatedListing.createdByWorkerUid) {
-        workerToNotify = {
-          workerUid: updatedListing.createdByWorkerUid,
-          targetType: 'listing',
-          directoryId: reqData.directoryId,
-          targetId: updatedListing.id || updatedListing.slug,
-          targetName: updatedListing.name || reqData.listingName || 'Listing'
-        };
-      }
+      if (updatedListing.createdByWorkerUid) workerToNotify = { workerUid: updatedListing.createdByWorkerUid, targetType: 'listing', directoryId: reqData.directoryId, targetId: updatedListing.id || updatedListing.slug, targetName: updatedListing.name || reqData.listingName || 'Listing' };
     }
 
-    await reqRef.update({
-      status: 'approved',
-      approvedAt: now.toISOString(),
-      approvedBy: actorLabel
-    });
-
-    if (workerToNotify) {
-      await createWorkerNotification({
-        ...workerToNotify,
-        type: 'page_paid',
-        message: `"${workerToNotify.targetName}" just renewed their annual plan!`
-      }).catch(() => {});
-    }
-
-    return {
-      requestId: reqDoc.id,
-      listingName: reqData.listingName || '',
-      amountKES: reqData.amountKES || 0,
-      mpesaReference: reqData.mpesaReference || ''
-    };
+    await reqRef.update({ status: 'approved', approvedAt: now.toISOString(), approvedBy: actorLabel });
+    if (workerToNotify) await createWorkerNotification({ ...workerToNotify, type: 'page_paid', message: `"${workerToNotify.targetName}" just renewed their annual plan!` }).catch(() => {});
+    return { requestId: reqDoc.id, listingName: reqData.listingName || '', amountKES: reqData.amountKES || 0, mpesaReference: reqData.mpesaReference || '' };
   }
 
   async function runMpesaReconciliation(rawSmsText, { autoApprove = true, actorLabel = 'mpesa_auto_matcher' } = {}) {
     const parsedMsgs = parseKenyaMpesaSmsText(rawSmsText).filter(m => m.isReceived);
-    if (parsedMsgs.length === 0) {
-      return { parsedCount: 0, matchedPayments: [], matchedTopUps: [], approvedPayments: [], approvedTopUps: [], unmatched: [] };
-    }
-
+    if (parsedMsgs.length === 0) return { parsedCount: 0, matchedPayments: [], matchedTopUps: [], approvedPayments: [], approvedTopUps: [], unmatched: [] };
     const [paySnap, topSnap] = await Promise.all([
       db.collection('paymentRequests').where('status', '==', 'pending').get(),
       db.collection('walletTopUpRequests').where('status', '==', 'pending').get()
     ]);
-
     const payByCode = new Map();
-    paySnap.forEach(doc => {
-      const code = String(doc.data().mpesaReference || '').trim().toUpperCase();
-      if (code) payByCode.set(code, doc);
-    });
-
+    paySnap.forEach(doc => { const code = String(doc.data().mpesaReference || '').trim().toUpperCase(); if (code) payByCode.set(code, doc); });
     const topByCode = new Map();
-    topSnap.forEach(doc => {
-      const code = String(doc.data().mpesaReference || '').trim().toUpperCase();
-      if (code) topByCode.set(code, doc);
-    });
+    topSnap.forEach(doc => { const code = String(doc.data().mpesaReference || '').trim().toUpperCase(); if (code) topByCode.set(code, doc); });
 
-    const matchedPayments = [];
-    const matchedTopUps = [];
-    const approvedPayments = [];
-    const approvedTopUps = [];
-    const unmatched = [];
-
+    const matchedPayments = [], matchedTopUps = [], approvedPayments = [], approvedTopUps = [], unmatched = [];
     for (const msg of parsedMsgs) {
       const pDoc = payByCode.get(msg.mpesaCode);
       const tDoc = topByCode.get(msg.mpesaCode);
-
       if (pDoc && Math.abs(roundMoney(pDoc.data().amountKES) - msg.amountKES) < 1) {
         matchedPayments.push({ requestId: pDoc.id, listingName: pDoc.data().listingName, mpesaCode: msg.mpesaCode, amountKES: msg.amountKES });
-        if (autoApprove) {
-          const res = await approveMatchedAnnualPayment(pDoc, actorLabel);
-          if (res) approvedPayments.push(res);
-        }
+        if (autoApprove) { const res = await approveMatchedAnnualPayment(pDoc, actorLabel); if (res) approvedPayments.push(res); }
         continue;
       }
-
       if (tDoc && Math.abs(roundMoney(tDoc.data().amountKES) - msg.amountKES) < 1) {
         matchedTopUps.push({ requestId: tDoc.id, ownerEmail: tDoc.data().ownerEmail, mpesaCode: msg.mpesaCode, amountKES: msg.amountKES });
-        if (autoApprove) {
-          const res = await approveMatchedWalletTopUp(tDoc, actorLabel);
-          if (res) approvedTopUps.push(res);
-        }
+        if (autoApprove) { const res = await approveMatchedWalletTopUp(tDoc, actorLabel); if (res) approvedTopUps.push(res); }
         continue;
       }
-
       unmatched.push(msg);
     }
-
-    if (approvedPayments.length > 0 && typeof markBuildDirty === 'function') {
-      await markBuildDirty('M-Pesa payment auto-matched');
-    }
-
-    return {
-      parsedCount: parsedMsgs.length,
-      matchedPayments,
-      matchedTopUps,
-      approvedPayments,
-      approvedTopUps,
-      unmatched
-    };
+    if (approvedPayments.length > 0 && typeof markBuildDirty === 'function') await markBuildDirty('M-Pesa payment auto-matched');
+    return { parsedCount: parsedMsgs.length, matchedPayments, matchedTopUps, approvedPayments, approvedTopUps, unmatched };
   }
 
   const reconcileMpesaMessages = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const smsText = String(data?.smsText || '').trim();
-    if (!smsText) {
-      throw new functions.https.HttpsError('invalid-argument', 'Paste one or more M-Pesa confirmation SMS messages.');
-    }
+    if (!smsText) throw new functions.https.HttpsError('invalid-argument', 'Paste one or more M-Pesa confirmation SMS messages.');
     const autoApprove = data?.autoApprove !== false;
     const actor = (context.auth.token && context.auth.token.email) || context.auth.uid;
-
-    const result = await runMpesaReconciliation(smsText, { autoApprove, actorLabel: actor });
-    return { success: true, ...result };
+    return { success: true, ...(await runMpesaReconciliation(smsText, { autoApprove, actorLabel: actor })) };
   });
 
   const textbeeMpesaWebhook = functions.runWith({ timeoutSeconds: 120 }).https.onRequest(async (req, res) => {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-
     const cfg = (typeof functions.config === 'function' ? functions.config() : {}) || {};
     const expectedSecret = String(process.env.MPESA_WEBHOOK_SECRET || cfg.mpesa?.webhook_secret || '').trim();
-    if (!expectedSecret) {
-      return res.status(503).json({ error: 'Webhook secret not configured.' });
-    }
-
+    if (!expectedSecret) return res.status(503).json({ error: 'Webhook secret not configured.' });
     const provided = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
-    const aBuf = Buffer.from(provided);
-    const bBuf = Buffer.from(expectedSecret);
-    if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-
+    const aBuf = Buffer.from(provided); const bBuf = Buffer.from(expectedSecret);
+    if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) return res.status(401).json({ error: 'Unauthorized' });
     const smsText = String(req.body?.message || req.body?.text || req.body?.smsText || '').trim();
     if (!smsText) return res.status(400).json({ error: 'message is required' });
-
     try {
       const result = await runMpesaReconciliation(smsText, { autoApprove: true, actorLabel: 'textbee_mpesa_webhook' });
       if (result.approvedPayments.length > 0 || result.approvedTopUps.length > 0) {
-        await createAdminNotification({
-          type: 'mpesa_auto_approved',
-          title: 'M-Pesa Auto-Approved',
-          message: `Matched ${result.approvedPayments.length} listing renewal(s) and ${result.approvedTopUps.length} SMS wallet top-up(s).`,
-          actionTab: result.approvedPayments.length > 0 ? 'payments' : 'wallet'
-        }).catch(() => {});
+        await createAdminNotification({ type: 'mpesa_auto_approved', title: 'M-Pesa Auto-Approved', message: `Matched ${result.approvedPayments.length} listing renewal(s) and ${result.approvedTopUps.length} SMS wallet top-up(s).`, actionTab: result.approvedPayments.length > 0 ? 'payments' : 'wallet' }).catch(() => {});
       }
       return res.status(200).json({ success: true, ...result });
     } catch (err) {
-      console.error('textbeeMpesaWebhook error:', err);
       return res.status(500).json({ error: err.message });
     }
   });
 
   // =========================================================================
-  // 6. DAILY LIFECYCLE SCHEDULER (TRIAL DAY 11, RENEWAL -7D, STALE BOOKINGS)
+  // 6. DAILY LIFECYCLE SCHEDULER (45-DAY TRIAL DAY 42, RENEWAL -7D, STALE BOOKINGS)
   // =========================================================================
   const runDailyLifecycleChecks = functions
     .runWith({ timeoutSeconds: 300 })
@@ -974,7 +720,7 @@ module.exports = function createLifecycleModule({
         const name = String(item.name || 'your business').slice(0, 40);
         const priceKES = Number(item.annualPriceKES) > 0 ? Number(item.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES;
 
-        // 1. Trial Day 11 (within 3 days of expiry)
+        // 1. Free Trial Day 42 (within 3 days of 45-day trial expiry)
         if (item.actionsLocked === null && item.trialEndsAt && !item.trial3dNoticeSent && !lockedNow) {
           const endMs = new Date(item.trialEndsAt).getTime();
           if (Number.isFinite(endMs) && (endMs - nowMs) > 0 && (endMs - nowMs) <= THREE_DAYS_MS) {
@@ -983,14 +729,10 @@ module.exports = function createLifecycleModule({
               type: 'trial_expiring',
               targetType: meta.targetType,
               targetId: meta.targetId,
-              message: `Your 14-day free trial for "${name}" ends in under 3 days. Renew (KES ${priceKES}) via M-Pesa 0741 986 556 to keep Call/WhatsApp active.`
+              message: `Your 45-day free trial for "${name}" ends in under 3 days. Renew (KES ${priceKES}) via M-Pesa 0741 986 556 to keep Call, WhatsApp & Marketplace orders active.`
             });
             if (item.phone) {
-              await sendPlatformSms(
-                functions,
-                item.phone,
-                `KEDIRECT: Free trial for ${toGsm7(name)} ends in 3 days. Pay KES ${priceKES} via M-Pesa 0741986556 & submit at owners.kedirectory.co.ke`
-              ).catch(() => {});
+              await sendPlatformSms(functions, item.phone, `KEDIRECT: Free trial for ${toGsm7(name)} ends in 3 days. Pay KES ${priceKES} via M-Pesa 0741986556 & submit at owners.kedirectory.co.ke`).catch(() => {});
             }
             item.trial3dNoticeSent = true;
             mutated = true;
@@ -1010,11 +752,7 @@ module.exports = function createLifecycleModule({
               message: `Your annual plan for "${name}" renews within 7 days (KES ${priceKES}). Renew at owners.kedirectory.co.ke to avoid interruption.`
             });
             if (item.phone) {
-              await sendPlatformSms(
-                functions,
-                item.phone,
-                `KEDIRECT: Annual plan for ${toGsm7(name)} expires in 7 days. Renew KES ${priceKES} via M-Pesa 0741986556 at owners.kedirectory.co.ke`
-              ).catch(() => {});
+              await sendPlatformSms(functions, item.phone, `KEDIRECT: Annual plan for ${toGsm7(name)} expires in 7 days. Renew KES ${priceKES} via M-Pesa 0741986556 at owners.kedirectory.co.ke`).catch(() => {});
             }
             item.renewal7dNoticeSent = true;
             mutated = true;
@@ -1056,57 +794,33 @@ module.exports = function createLifecycleModule({
         let dirChanged = false;
         for (let i = 0; i < listings.length; i++) {
           const l = { ...listings[i] };
-          const changed = await evaluateEntity(l, {
-            targetType: 'listing',
-            directoryId: doc.id,
-            targetId: l.id || l.slug
-          });
-          if (changed) {
+          if (await evaluateEntity(l, { targetType: 'listing', directoryId: doc.id, targetId: l.id || l.slug })) {
             listings[i] = l;
             dirChanged = true;
           }
         }
-        if (dirChanged) {
-          await doc.ref.update({ listings });
-        }
+        if (dirChanged) await doc.ref.update({ listings });
       }
 
       for (const doc of bizSnap.docs) {
         const b = { ...doc.data() };
-        const changed = await evaluateEntity(b, {
-          targetType: 'business',
-          directoryId: '__business__',
-          targetId: doc.id
-        });
-        if (changed) {
-          await doc.ref.update({
-            trial3dNoticeSent: Boolean(b.trial3dNoticeSent),
-            renewal7dNoticeSent: Boolean(b.renewal7dNoticeSent),
-            expiredNoticeSent: Boolean(b.expiredNoticeSent)
-          });
+        if (await evaluateEntity(b, { targetType: 'business', directoryId: '__business__', targetId: doc.id })) {
+          await doc.ref.update({ trial3dNoticeSent: Boolean(b.trial3dNoticeSent), renewal7dNoticeSent: Boolean(b.renewal7dNoticeSent), expiredNoticeSent: Boolean(b.expiredNoticeSent) });
         }
       }
 
-      // 4. Stale Pending Bookings Cleanup (> 14 days old)
       const staleBatch = db.batch();
       let staleCount = 0;
       pendingBookingsSnap.forEach(doc => {
         const b = doc.data();
         const createdMs = new Date(b.createdAt || 0).getTime();
         if (Number.isFinite(createdMs) && (nowMs - createdMs) > STALE_MS) {
-          staleBatch.update(doc.ref, {
-            status: 'expired',
-            expiredReason: 'Automatically closed after 14 days without confirmation',
-            updatedAt: nowIso
-          });
+          staleBatch.update(doc.ref, { status: 'expired', expiredReason: 'Automatically closed after 14 days without confirmation', updatedAt: nowIso });
           staleCount += 1;
         }
       });
-      if (staleCount > 0 && staleCount <= 450) {
-        await staleBatch.commit();
-      }
+      if (staleCount > 0 && staleCount <= 450) await staleBatch.commit();
 
-      // 5. Check Directory Hub Opportunities (>= 3 standalone businesses)
       const opps = await scanDirectoryOpportunities(3);
       for (const opp of opps.slice(0, 5)) {
         const markerRef = db.collection('adminConfig').doc(`opp_${opp.key}`);
@@ -1129,6 +843,7 @@ module.exports = function createLifecycleModule({
 
   return {
     helpers: {
+      creditWelcomeSmsIfEligible,
       createAdminNotification,
       createOwnerNotification,
       createWorkerNotification,

@@ -1,4 +1,4 @@
-// Shared Geo, Google Maps Link Resolver, Kenya Town->County Lookup & SSRF-Safe Web Fetcher
+// Shared Geo, Google Maps Link Resolver, Kenya Town->County & Town-Center GPS Lookup, SSRF-Safe Web Fetcher
 const dns = require('dns').promises;
 const net = require('net');
 
@@ -288,6 +288,205 @@ const KENYA_TOWN_COUNTY_MAP = {
   'keroka': 'Nyamira County'
 };
 
+// Verified Town-Center GPS Coordinates for automatic fallback when no exact shop pin is provided
+const KENYA_TOWN_CENTER_COORDS = {
+  // Lamu County
+  'hindi': { lat: -2.176789, lng: 40.814631 },
+  'lamu': { lat: -2.271690, lng: 40.902010 },
+  'lamu town': { lat: -2.271690, lng: 40.902010 },
+  'shela': { lat: -2.293200, lng: 40.912500 },
+  'mokowe': { lat: -2.238900, lng: 40.858800 },
+  'mpeketoni': { lat: -2.388600, lng: 40.697400 },
+  'witu': { lat: -2.389400, lng: 40.438400 },
+  'kiunga': { lat: -1.747800, lng: 41.488800 },
+  'faza': { lat: -2.052800, lng: 41.110300 },
+  // Coast
+  'mombasa': { lat: -4.043477, lng: 39.668206 },
+  'nyali': { lat: -4.027300, lng: 39.711500 },
+  'bamburi': { lat: -3.987700, lng: 39.726100 },
+  'shanzu': { lat: -3.956200, lng: 39.754300 },
+  'likoni': { lat: -4.084600, lng: 39.661500 },
+  'changamwe': { lat: -4.025800, lng: 39.619400 },
+  'diani': { lat: -4.294300, lng: 39.591900 },
+  'diani beach': { lat: -4.294300, lng: 39.591900 },
+  'ukunda': { lat: -4.287500, lng: 39.566100 },
+  'kwale': { lat: -4.173700, lng: 39.452100 },
+  'msambweni': { lat: -4.466600, lng: 39.483300 },
+  'lunga lunga': { lat: -4.554200, lng: 39.124300 },
+  'kilifi': { lat: -3.630450, lng: 39.849920 },
+  'malindi': { lat: -3.219186, lng: 40.116944 },
+  'watamu': { lat: -3.354700, lng: 40.017600 },
+  'mtwapa': { lat: -3.949800, lng: 39.747800 },
+  'mariakani': { lat: -3.862600, lng: 39.474600 },
+  'vipingo': { lat: -3.816700, lng: 39.816700 },
+  'hola': { lat: -1.499400, lng: 40.033400 },
+  'garsen': { lat: -2.275600, lng: 40.112500 },
+  'voi': { lat: -3.396050, lng: 38.556090 },
+  'taveta': { lat: -3.398700, lng: 37.683400 },
+  'wundanyi': { lat: -3.398200, lng: 38.360700 },
+  // Nairobi & Metro
+  'nairobi': { lat: -1.286389, lng: 36.817223 },
+  'westlands': { lat: -1.267300, lng: 36.811000 },
+  'kilimani': { lat: -1.289600, lng: 36.783000 },
+  'karen': { lat: -1.319200, lng: 36.706800 },
+  'kasarani': { lat: -1.221900, lng: 36.896500 },
+  'embakasi': { lat: -1.316700, lng: 36.894300 },
+  'langata': { lat: -1.347200, lng: 36.759200 },
+  'kileleshwa': { lat: -1.281800, lng: 36.777100 },
+  'lavington': { lat: -1.279700, lng: 36.767600 },
+  'runda': { lat: -1.213300, lng: 36.813000 },
+  'gigiri': { lat: -1.233300, lng: 36.809000 },
+  'south b': { lat: -1.310600, lng: 36.835800 },
+  'south c': { lat: -1.320400, lng: 36.827300 },
+  'eastleigh': { lat: -1.273700, lng: 36.849200 },
+  'donholm': { lat: -1.296100, lng: 36.893500 },
+  'buruburu': { lat: -1.284900, lng: 36.880900 },
+  'umoja': { lat: -1.279200, lng: 36.894200 },
+  'roysambu': { lat: -1.218800, lng: 36.886300 },
+  'kahawa': { lat: -1.186900, lng: 36.931700 },
+  'kahawa west': { lat: -1.183100, lng: 36.906100 },
+  'utawala': { lat: -1.284700, lng: 36.960100 },
+  'upper hill': { lat: -1.299500, lng: 36.815200 },
+  'parklands': { lat: -1.262400, lng: 36.818400 },
+  'kawangware': { lat: -1.285600, lng: 36.744400 },
+  'zimmerman': { lat: -1.209700, lng: 36.895900 },
+  'kiambu': { lat: -1.171390, lng: 36.835560 },
+  'thika': { lat: -1.033260, lng: 37.069330 },
+  'ruiru': { lat: -1.145850, lng: 36.960450 },
+  'ruaka': { lat: -1.208700, lng: 36.783400 },
+  'kikuyu': { lat: -1.246300, lng: 36.663200 },
+  'limuru': { lat: -1.106600, lng: 36.642600 },
+  'juja': { lat: -1.100300, lng: 37.013800 },
+  'kinoo': { lat: -1.254300, lng: 36.690100 },
+  'karuri': { lat: -1.199500, lng: 36.745800 },
+  'githunguri': { lat: -1.058600, lng: 36.777900 },
+  'kajiado': { lat: -1.852380, lng: 36.776830 },
+  'kitengela': { lat: -1.472800, lng: 36.956200 },
+  'ongata rongai': { lat: -1.396400, lng: 36.759500 },
+  'rongai': { lat: -1.396400, lng: 36.759500 },
+  'ngong': { lat: -1.361200, lng: 36.656200 },
+  'kiserian': { lat: -1.425600, lng: 36.685200 },
+  'namanga': { lat: -2.543200, lng: 36.791800 },
+  'loitokitok': { lat: -2.927700, lng: 37.508200 },
+  'machakos': { lat: -1.517680, lng: 37.263410 },
+  'athi river': { lat: -1.456300, lng: 36.978300 },
+  'mlolongo': { lat: -1.390500, lng: 36.942600 },
+  'syokimau': { lat: -1.366900, lng: 36.915400 },
+  'tala': { lat: -1.269800, lng: 37.326400 },
+  'kangundo': { lat: -1.298000, lng: 37.348100 },
+  'wote': { lat: -1.780800, lng: 37.628800 },
+  'mtito andei': { lat: -2.688900, lng: 38.166700 },
+  'emali': { lat: -2.078900, lng: 37.472100 },
+  'kitui': { lat: -1.366960, lng: 38.010560 },
+  'mwingi': { lat: -0.934400, lng: 38.060000 },
+  // Central & Mt Kenya
+  'nyeri': { lat: -0.420130, lng: 36.947590 },
+  'karatina': { lat: -0.483200, lng: 37.127400 },
+  'naro moru': { lat: -0.163600, lng: 37.017700 },
+  'kerugoya': { lat: -0.498870, lng: 37.280310 },
+  'kutus': { lat: -0.573600, lng: 37.326000 },
+  'sagana': { lat: -0.669400, lng: 37.204400 },
+  'mwea': { lat: -0.684400, lng: 37.362700 },
+  'muranga': { lat: -0.721040, lng: 37.152590 },
+  "murang'a": { lat: -0.721040, lng: 37.152590 },
+  'kenol': { lat: -0.937100, lng: 37.118900 },
+  'ol kalou': { lat: -0.264300, lng: 36.378800 },
+  'nanyuki': { lat: 0.016670, lng: 37.072830 },
+  'nyahururu': { lat: 0.036500, lng: 36.364600 },
+  'meru': { lat: 0.046260, lng: 37.655870 },
+  'maua': { lat: 0.233300, lng: 37.933300 },
+  'chuka': { lat: -0.333300, lng: 37.650000 },
+  'embu': { lat: -0.531120, lng: 37.450610 },
+  // Rift Valley, Western, Nyanza & North
+  'nakuru': { lat: -0.303099, lng: 36.080026 },
+  'naivasha': { lat: -0.716670, lng: 36.433330 },
+  'gilgil': { lat: -0.498100, lng: 36.322800 },
+  'molo': { lat: -0.248500, lng: 35.731900 },
+  'njoro': { lat: -0.329200, lng: 35.943600 },
+  'eldoret': { lat: 0.514277, lng: 35.269780 },
+  'kisumu': { lat: -0.091702, lng: 34.767956 },
+  'kitale': { lat: 1.015720, lng: 35.006220 },
+  'kapsabet': { lat: 0.203870, lng: 35.105000 },
+  'iten': { lat: 0.673000, lng: 35.508200 },
+  'kabarnet': { lat: 0.491940, lng: 35.743030 },
+  'kapenguria': { lat: 1.238890, lng: 35.111940 },
+  'lodwar': { lat: 3.119110, lng: 35.597270 },
+  'maralal': { lat: 1.096800, lng: 36.698000 },
+  'kericho': { lat: -0.367740, lng: 35.283140 },
+  'bomet': { lat: -0.781290, lng: 35.341560 },
+  'narok': { lat: -1.078290, lng: 35.860120 },
+  'kakamega': { lat: 0.282730, lng: 34.751860 },
+  'mumias': { lat: 0.334740, lng: 34.487960 },
+  'bungoma': { lat: 0.563500, lng: 34.560550 },
+  'webuye': { lat: 0.616670, lng: 34.766670 },
+  'busia': { lat: 0.460800, lng: 34.111500 },
+  'vihiga': { lat: 0.076800, lng: 34.722200 },
+  'mbale': { lat: 0.083300, lng: 34.722800 },
+  'siaya': { lat: 0.061160, lng: 34.288230 },
+  'bondo': { lat: -0.098600, lng: 34.280900 },
+  'homa bay': { lat: -0.527310, lng: 34.457140 },
+  'homabay': { lat: -0.527310, lng: 34.457140 },
+  'migori': { lat: -1.063430, lng: 34.473130 },
+  'kisii': { lat: -0.681740, lng: 34.766660 },
+  'nyamira': { lat: -0.563330, lng: 34.935830 },
+  'garissa': { lat: -0.453230, lng: 39.646010 },
+  'wajir': { lat: 1.747100, lng: 40.057320 },
+  'mandera': { lat: 3.937260, lng: 41.856880 },
+  'marsabit': { lat: 2.328400, lng: 37.989900 },
+  'moyale': { lat: 3.526600, lng: 39.056100 },
+  'isiolo': { lat: 0.354620, lng: 37.582180 }
+};
+
+const KENYA_COUNTY_CENTER_COORDS = {
+  'lamu': { lat: -2.271690, lng: 40.902010 },
+  'mombasa': { lat: -4.043477, lng: 39.668206 },
+  'kwale': { lat: -4.173700, lng: 39.452100 },
+  'kilifi': { lat: -3.630450, lng: 39.849920 },
+  'tana river': { lat: -1.499400, lng: 40.033400 },
+  'taita-taveta': { lat: -3.396050, lng: 38.556090 },
+  'nairobi': { lat: -1.286389, lng: 36.817223 },
+  'kiambu': { lat: -1.171390, lng: 36.835560 },
+  'kajiado': { lat: -1.852380, lng: 36.776830 },
+  'machakos': { lat: -1.517680, lng: 37.263410 },
+  'makueni': { lat: -1.780800, lng: 37.628800 },
+  'kitui': { lat: -1.366960, lng: 38.010560 },
+  'nakuru': { lat: -0.303099, lng: 36.080026 },
+  'uasin gishu': { lat: 0.514277, lng: 35.269780 },
+  'kisumu': { lat: -0.091702, lng: 34.767956 },
+  'nyeri': { lat: -0.420130, lng: 36.947590 },
+  'kirinyaga': { lat: -0.498870, lng: 37.280310 },
+  "murang'a": { lat: -0.721040, lng: 37.152590 },
+  'nyandarua': { lat: -0.264300, lng: 36.378800 },
+  'laikipia': { lat: 0.016670, lng: 37.072830 },
+  'meru': { lat: 0.046260, lng: 37.655870 },
+  'tharaka-nithi': { lat: -0.333300, lng: 37.650000 },
+  'embu': { lat: -0.531120, lng: 37.450610 },
+  'garissa': { lat: -0.453230, lng: 39.646010 },
+  'wajir': { lat: 1.747100, lng: 40.057320 },
+  'mandera': { lat: 3.937260, lng: 41.856880 },
+  'marsabit': { lat: 2.328400, lng: 37.989900 },
+  'isiolo': { lat: 0.354620, lng: 37.582180 },
+  'trans-nzoia': { lat: 1.015720, lng: 35.006220 },
+  'nandi': { lat: 0.203870, lng: 35.105000 },
+  'elgeyo-marakwet': { lat: 0.673000, lng: 35.508200 },
+  'baringo': { lat: 0.491940, lng: 35.743030 },
+  'west pokot': { lat: 1.238890, lng: 35.111940 },
+  'turkana': { lat: 3.119110, lng: 35.597270 },
+  'samburu': { lat: 1.096800, lng: 36.698000 },
+  'kericho': { lat: -0.367740, lng: 35.283140 },
+  'bomet': { lat: -0.781290, lng: 35.341560 },
+  'narok': { lat: -1.078290, lng: 35.860120 },
+  'kakamega': { lat: 0.282730, lng: 34.751860 },
+  'bungoma': { lat: 0.563500, lng: 34.560550 },
+  'busia': { lat: 0.460800, lng: 34.111500 },
+  'vihiga': { lat: 0.076800, lng: 34.722200 },
+  'siaya': { lat: 0.061160, lng: 34.288230 },
+  'homa bay': { lat: -0.527310, lng: 34.457140 },
+  'migori': { lat: -1.063430, lng: 34.473130 },
+  'kisii': { lat: -0.681740, lng: 34.766660 },
+  'nyamira': { lat: -0.563330, lng: 34.935830 }
+};
+
 const ALLOWED_GOOGLE_MAP_HOSTS = new Set([
   'maps.app.goo.gl',
   'goo.gl',
@@ -307,6 +506,7 @@ const KENYA_BOUNDS = {
   minLng: 33.5,
   maxLng: 42.2
 };
+
 function isHindiLocation(locationText) {
   return /\bhindi\b/i.test(String(locationText || ''));
 }
@@ -334,6 +534,42 @@ function lookupKenyaCounty(locationText) {
   return '';
 }
 
+function lookupKenyaTownCenter(locationText, countyText = '') {
+  const raw = String(locationText || '').trim();
+  if (isHindiLocation(raw)) {
+    return { ...KENYA_TOWN_CENTER_COORDS['hindi'], matchedPlace: 'Hindi, Lamu County' };
+  }
+
+  const normalized = raw
+    .toLowerCase()
+    .replace(/\btown\b|\bkenya\b|\bcounty\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (normalized && KENYA_TOWN_CENTER_COORDS[normalized]) {
+    return { ...KENYA_TOWN_CENTER_COORDS[normalized], matchedPlace: raw };
+  }
+
+  if (normalized) {
+    for (const [townKey, coords] of Object.entries(KENYA_TOWN_CENTER_COORDS)) {
+      if (new RegExp(`\\b${townKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(normalized)) {
+        return { ...coords, matchedPlace: townKey };
+      }
+    }
+  }
+
+  const countyClean = String(countyText || lookupKenyaCounty(raw) || '')
+    .toLowerCase()
+    .replace(/\bcounty\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (countyClean && KENYA_COUNTY_CENTER_COORDS[countyClean]) {
+    return { ...KENYA_COUNTY_CENTER_COORDS[countyClean], matchedPlace: `${countyClean} county center` };
+  }
+
+  return null;
+}
+
 function isWithinKenyaBounds(lat, lng) {
   return (
     Number.isFinite(lat) &&
@@ -343,6 +579,112 @@ function isWithinKenyaBounds(lat, lng) {
     lng >= KENYA_BOUNDS.minLng &&
     lng <= KENYA_BOUNDS.maxLng
   );
+}
+// Unlimited Kenyan town geocoder: local verified map -> Firestore cache -> free OpenStreetMap Nominatim (Kenya-locked) -> county center
+function slugifyTownKey(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\btown\b|\bkenya\b|\bcounty\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+async function resolveKenyaTownCenterAsync(locationText, countyText = '', db = null) {
+  const raw = String(locationText || '').trim();
+  if (!raw) return null;
+
+  // 1. Instant verified local map (exact Hindi guard + ~110 major Kenyan towns/estates)
+  if (isHindiLocation(raw)) {
+    return { ...KENYA_TOWN_CENTER_COORDS['hindi'], matchedPlace: 'Hindi, Lamu County', source: 'local_verified' };
+  }
+  const normalized = raw
+    .toLowerCase()
+    .replace(/\btown\b|\bkenya\b|\bcounty\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalized && KENYA_TOWN_CENTER_COORDS[normalized]) {
+    return { ...KENYA_TOWN_CENTER_COORDS[normalized], matchedPlace: raw, source: 'local_verified' };
+  }
+
+  const townSlug = slugifyTownKey(raw);
+  const countyClean = String(countyText || lookupKenyaCounty(raw) || '').trim();
+  const cacheKey = slugifyTownKey(`${raw} ${countyClean}`) || townSlug;
+
+  // 2. Permanent Firestore cache (lookup once ever per town)
+  if (db && cacheKey) {
+    try {
+      const cached = await db.collection('townCoords').doc(cacheKey).get();
+      if (cached.exists) {
+        const d = cached.data() || {};
+        const lat = Number(d.lat);
+        const lng = Number(d.lng);
+        if (isWithinKenyaBounds(lat, lng)) {
+          return {
+            lat: Math.round(lat * 1000000) / 1000000,
+            lng: Math.round(lng * 1000000) / 1000000,
+            matchedPlace: d.matchedPlace || raw,
+            source: 'firestore_cache'
+          };
+        }
+      }
+    } catch (cacheErr) {
+      console.warn('[resolveKenyaTownCenterAsync] cache read skipped:', cacheErr.message);
+    }
+  }
+
+  // 3. Free OpenStreetMap Nominatim lookup (strictly locked to Kenya, no API key needed)
+  try {
+    const query = [raw, countyClean, 'Kenya'].filter(Boolean).join(', ');
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ke&q=${encodeURIComponent(query)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let resp;
+    try {
+      resp = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Kedirectory/1.0 (+https://kedirectory.co.ke; info@kedirectory.co.ke)',
+          'Accept': 'application/json'
+        },
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (resp && resp.ok) {
+      const arr = await resp.json();
+      if (Array.isArray(arr) && arr[0]) {
+        const lat = Number(arr[0].lat);
+        const lng = Number(arr[0].lon);
+        if (isWithinKenyaBounds(lat, lng)) {
+          const roundedLat = Math.round(lat * 1000000) / 1000000;
+          const roundedLng = Math.round(lng * 1000000) / 1000000;
+          const matchedPlace = String(arr[0].display_name || raw).split(',').slice(0, 2).join(', ').trim();
+
+          if (db && cacheKey) {
+            db.collection('townCoords').doc(cacheKey).set({
+              town: raw,
+              county: countyClean,
+              lat: roundedLat,
+              lng: roundedLng,
+              matchedPlace,
+              source: 'osm_nominatim',
+              updatedAt: new Date().toISOString()
+            }, { merge: true }).catch(() => {});
+          }
+
+          return { lat: roundedLat, lng: roundedLng, matchedPlace, source: 'osm_nominatim' };
+        }
+      }
+    }
+  } catch (osmErr) {
+    console.warn('[resolveKenyaTownCenterAsync] Nominatim lookup skipped:', osmErr.message);
+  }
+
+  // 4. Final fallback: town word match / county HQ center
+  return lookupKenyaTownCenter(raw, countyClean);
 }
 
 // Guard against Google's default US server (Iowa us-central1) viewport center in HTML fallbacks
@@ -387,7 +729,6 @@ function parseGoogleMapsUrl(rawUrl, depth = 0) {
   const urlStr = String(rawUrl || '').trim();
   if (!urlStr || depth > 2) return null;
 
-  // Unwrap consent.google.com?continue=... or google.com/url?q=...
   try {
     const parsedObj = new URL(urlStr);
     const wrapped = parsedObj.searchParams.get('continue') || parsedObj.searchParams.get('url');
@@ -404,70 +745,43 @@ function parseGoogleMapsUrl(rawUrl, depth = 0) {
   for (const s of candidates) {
     if (lat !== null && lng !== null) break;
 
-    // Priority 1: Exact pin (!3dLAT!4dLNG)
     const pinMatch = s.match(/!3d(-?\d{1,3}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
     if (pinMatch) {
       const pLat = Number(pinMatch[1]);
       const pLng = Number(pinMatch[2]);
-      if (isValidCoordPair(pLat, pLng)) {
-        lat = pLat;
-        lng = pLng;
-        break;
-      }
+      if (isValidCoordPair(pLat, pLng)) { lat = pLat; lng = pLng; break; }
     }
 
-    // Priority 2: Dropped pin in /maps/search/LAT,+LNG or /maps/place/LAT,+LNG
     const pathPinMatch = s.match(/\/maps\/(?:search|place)\/(?:loc:)?(-?\d{1,3}(?:\.\d+)?)\s*(?:,|%2C)\s*(?:\+|%2B|%20|\s)*(-?\d{1,3}(?:\.\d+)?)/i);
     if (pathPinMatch) {
       const pLat = Number(pathPinMatch[1]);
       const pLng = Number(pathPinMatch[2]);
-      if (isValidCoordPair(pLat, pLng)) {
-        lat = pLat;
-        lng = pLng;
-        break;
-      }
+      if (isValidCoordPair(pLat, pLng)) { lat = pLat; lng = pLng; break; }
     }
 
-    // Priority 3: Query params (?q=loc:LAT,+LNG / ll= / query= / center= / destination= / sll=)
     const qMatch = s.match(/[?&](?:q|ll|query|center|destination|sll)=(?:loc:)?(-?\d{1,3}(?:\.\d+)?)\s*(?:,|%2C)\s*(?:\+|%2B|%20|\s)*(-?\d{1,3}(?:\.\d+)?)/i);
     if (qMatch) {
       const pLat = Number(qMatch[1]);
       const pLng = Number(qMatch[2]);
-      if (isValidCoordPair(pLat, pLng)) {
-        lat = pLat;
-        lng = pLng;
-        break;
-      }
+      if (isValidCoordPair(pLat, pLng)) { lat = pLat; lng = pLng; break; }
     }
 
-    // Priority 3b: Query param separated purely by + or space (?q=loc:-2.388328+40.697368)
     const qPlusMatch = s.match(/[?&](?:q|ll|query|destination)=loc:(-?\d{1,3}(?:\.\d+)?)(?:\+|%2B|\s+)(-?\d{1,3}(?:\.\d+)?)/i);
     if (qPlusMatch) {
       const pLat = Number(qPlusMatch[1]);
       const pLng = Number(qPlusMatch[2]);
-      if (isValidCoordPair(pLat, pLng)) {
-        lat = pLat;
-        lng = pLng;
-        break;
-      }
+      if (isValidCoordPair(pLat, pLng)) { lat = pLat; lng = pLng; break; }
     }
 
-    // Priority 4: Viewport center (@LAT,LNG)
     const atMatch = s.match(/@(-?\d{1,3}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
     if (atMatch) {
       const pLat = Number(atMatch[1]);
       const pLng = Number(atMatch[2]);
-      if (isValidCoordPair(pLat, pLng)) {
-        lat = pLat;
-        lng = pLng;
-        break;
-      }
+      if (isValidCoordPair(pLat, pLng)) { lat = pLat; lng = pLng; break; }
     }
   }
 
-  if (!isValidCoordPair(lat, lng)) {
-    return null;
-  }
+  if (!isValidCoordPair(lat, lng)) return null;
 
   return {
     lat: Math.round(lat * 1000000) / 1000000,
@@ -497,7 +811,6 @@ function extractCoordsFromMapsHtml(html) {
     suggestedName = titleMatch[1].replace(/\s*[-·]\s*Google Maps.*$/i, '').trim().slice(0, 120);
   }
 
-  // Fallback 1: exact pin marker inside staticmap / og:image (never the US server center!)
   const markerMatch = raw.match(/markers=[^"'&\s<>]*?(-?\d{1,3}\.\d{3,})(?:%2C|,)(\+|-|%2B)?(\d{1,3}\.\d{3,})/i);
   if (markerMatch) {
     const lat = Number(markerMatch[1]);
@@ -512,7 +825,6 @@ function extractCoordsFromMapsHtml(html) {
     }
   }
 
-  // Fallback 2: decimal coordinates right inside og:title or og:description
   const metaTexts = [
     suggestedName,
     (raw.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) || [])[1] || ''
@@ -523,35 +835,23 @@ function extractCoordsFromMapsHtml(html) {
       const lat = Number(m[1]);
       const lng = Number(m[2]);
       if (isValidCoordPair(lat, lng) && !isUsServerCenterFallback(lat, lng)) {
-        return {
-          lat: Math.round(lat * 1000000) / 1000000,
-          lng: Math.round(lng * 1000000) / 1000000,
-          suggestedName: ''
-        };
+        return { lat: Math.round(lat * 1000000) / 1000000, lng: Math.round(lng * 1000000) / 1000000, suggestedName: '' };
       }
     }
   }
 
-  // Fallback 3: embedded Google Maps URL with exact pin inside HTML
   const embedMatches = raw.match(/https:\/\/(?:www\.)?google\.com\/maps\/[^"'\s<>\\]+/gi) || [];
   for (const u of embedMatches) {
     const parsed = parseGoogleMapsUrl(u.replace(/\\u0026/g, '&').replace(/&amp;/g, '&'));
-    if (parsed && !isUsServerCenterFallback(parsed.lat, parsed.lng)) {
-      return parsed;
-    }
+    if (parsed && !isUsServerCenterFallback(parsed.lat, parsed.lng)) return parsed;
   }
 
-  // Fallback 4: staticmap center ONLY if clearly NOT the Iowa us-central1 server fallback
   const metaCenter = raw.match(/center=(-?\d{1,3}\.\d{3,})(?:%2C|,)\s*(?:\+|%2B)?(-?\d{1,3}\.\d{3,})/i);
   if (metaCenter) {
     const lat = Number(metaCenter[1]);
     const lng = Number(metaCenter[2]);
     if (isValidCoordPair(lat, lng) && !isUsServerCenterFallback(lat, lng) && isWithinKenyaBounds(lat, lng)) {
-      return {
-        lat: Math.round(lat * 1000000) / 1000000,
-        lng: Math.round(lng * 1000000) / 1000000,
-        suggestedName
-      };
+      return { lat: Math.round(lat * 1000000) / 1000000, lng: Math.round(lng * 1000000) / 1000000, suggestedName };
     }
   }
 
@@ -566,11 +866,7 @@ async function resolveGoogleMapUrl(rawUrl) {
 
   const direct = parseGoogleMapsUrl(inputUrl);
   if (direct) {
-    return {
-      ...direct,
-      resolvedUrl: inputUrl,
-      outsideKenyaWarning: !isWithinKenyaBounds(direct.lat, direct.lng)
-    };
+    return { ...direct, resolvedUrl: inputUrl, outsideKenyaWarning: !isWithinKenyaBounds(direct.lat, direct.lng) };
   }
 
   let currentUrl = inputUrl;
@@ -602,16 +898,10 @@ async function resolveGoogleMapUrl(rawUrl) {
     if (resp.status >= 300 && resp.status < 400) {
       const loc = resp.headers.get('location');
       if (!loc) break;
-      const nextUrl = new URL(loc, currentUrl).toString();
-      currentUrl = nextUrl;
-
+      currentUrl = new URL(loc, currentUrl).toString();
       const parsedFromLoc = parseGoogleMapsUrl(currentUrl);
       if (parsedFromLoc) {
-        return {
-          ...parsedFromLoc,
-          resolvedUrl: currentUrl,
-          outsideKenyaWarning: !isWithinKenyaBounds(parsedFromLoc.lat, parsedFromLoc.lng)
-        };
+        return { ...parsedFromLoc, resolvedUrl: currentUrl, outsideKenyaWarning: !isWithinKenyaBounds(parsedFromLoc.lat, parsedFromLoc.lng) };
       }
       continue;
     }
@@ -625,11 +915,7 @@ async function resolveGoogleMapUrl(rawUrl) {
   if (lastHtml) {
     const htmlCoords = extractCoordsFromMapsHtml(lastHtml);
     if (htmlCoords) {
-      return {
-        ...htmlCoords,
-        resolvedUrl: currentUrl,
-        outsideKenyaWarning: !isWithinKenyaBounds(htmlCoords.lat, htmlCoords.lng)
-      };
+      return { ...htmlCoords, resolvedUrl: currentUrl, outsideKenyaWarning: !isWithinKenyaBounds(htmlCoords.lat, htmlCoords.lng) };
     }
   }
 
@@ -646,30 +932,26 @@ function isBlockedIpAddress(ip) {
     if (parts.length !== 4) return true;
     const [a, b] = parts;
     if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // Cloud Metadata / Link-local
+    if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true; // Multicast / Reserved
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
     return false;
   }
   if (net.isIPv6(ip)) {
     const lower = ip.toLowerCase();
     if (lower === '::1' || lower === '::') return true;
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // Unique local
-    if (lower.startsWith('fe80')) return true; // Link-local
-    if (lower.startsWith('::ffff:')) {
-      return isBlockedIpAddress(lower.slice(7));
-    }
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
+    if (lower.startsWith('fe80')) return true;
+    if (lower.startsWith('::ffff:')) return isBlockedIpAddress(lower.slice(7));
     return false;
   }
   return true;
 }
 
 async function assertSafePublicHost(urlObj) {
-  if (urlObj.protocol !== 'https:' && urlObj.protocol !== 'http:') {
-    throw new Error('Only http/https URLs are supported.');
-  }
+  if (urlObj.protocol !== 'https:' && urlObj.protocol !== 'http:') throw new Error('Only http/https URLs are supported.');
   const host = urlObj.hostname.toLowerCase();
   if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
     throw new Error('Private or internal hostnames are blocked.');
@@ -679,27 +961,17 @@ async function assertSafePublicHost(urlObj) {
     return;
   }
   const records = await dns.lookup(host, { all: true });
-  if (!records || records.length === 0) {
-    throw new Error('Could not resolve hostname.');
-  }
+  if (!records || records.length === 0) throw new Error('Could not resolve hostname.');
   for (const rec of records) {
-    if (isBlockedIpAddress(rec.address)) {
-      throw new Error('URL resolves to a restricted network address.');
-    }
+    if (isBlockedIpAddress(rec.address)) throw new Error('URL resolves to a restricted network address.');
   }
 }
 
 function isLoginWalledSocialHost(urlStr) {
   try {
     const host = new URL(urlStr).hostname.toLowerCase();
-    return (
-      host.includes('facebook.com') ||
-      host === 'fb.com' ||
-      host.endsWith('.fb.com') ||
-      host.includes('instagram.com') ||
-      host.includes('linkedin.com') ||
-      host.includes('tiktok.com')
-    );
+    return host.includes('facebook.com') || host === 'fb.com' || host.endsWith('.fb.com') ||
+      host.includes('instagram.com') || host.includes('linkedin.com') || host.includes('tiktok.com');
   } catch (e) {
     return false;
   }
@@ -707,7 +979,6 @@ function isLoginWalledSocialHost(urlStr) {
 
 function extractReadablePageSignals(html, pageUrl) {
   const raw = String(html || '');
-
   const getTagText = (re) => {
     const m = raw.match(re);
     return m && m[1] ? m[1].replace(/\s+/g, ' ').trim() : '';
@@ -732,25 +1003,17 @@ function extractReadablePageSignals(html, pageUrl) {
   const mailtoLinks = [];
   const waLinks = [];
   const socialLinks = { facebook: '', instagram: '', twitter: '' };
-
   const hrefRegex = /href=["']([^"']+)["']/gi;
   let hrefMatch;
   while ((hrefMatch = hrefRegex.exec(raw)) !== null) {
     const h = String(hrefMatch[1] || '').trim();
     if (!h) continue;
-    if (/^tel:/i.test(h) && telLinks.length < 5) {
-      telLinks.push(h.replace(/^tel:/i, '').trim());
-    } else if (/^mailto:/i.test(h) && mailtoLinks.length < 5) {
-      mailtoLinks.push(h.replace(/^mailto:/i, '').split('?')[0].trim());
-    } else if (/wa\.me|api\.whatsapp\.com/i.test(h) && waLinks.length < 4) {
-      waLinks.push(h);
-    } else if (!socialLinks.facebook && /https?:\/\/(?:www\.)?facebook\.com\/[a-zA-Z0-9._-]+/i.test(h)) {
-      socialLinks.facebook = h.split('?')[0];
-    } else if (!socialLinks.instagram && /https?:\/\/(?:www\.)?instagram\.com\/[a-zA-Z0-9._-]+/i.test(h)) {
-      socialLinks.instagram = h.split('?')[0];
-    } else if (!socialLinks.twitter && /https?:\/\/(?:www\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i.test(h)) {
-      socialLinks.twitter = h.split('?')[0];
-    }
+    if (/^tel:/i.test(h) && telLinks.length < 5) telLinks.push(h.replace(/^tel:/i, '').trim());
+    else if (/^mailto:/i.test(h) && mailtoLinks.length < 5) mailtoLinks.push(h.replace(/^mailto:/i, '').split('?')[0].trim());
+    else if (/wa\.me|api\.whatsapp\.com/i.test(h) && waLinks.length < 4) waLinks.push(h);
+    else if (!socialLinks.facebook && /https?:\/\/(?:www\.)?facebook\.com\/[a-zA-Z0-9._-]+/i.test(h)) socialLinks.facebook = h.split('?')[0];
+    else if (!socialLinks.instagram && /https?:\/\/(?:www\.)?instagram\.com\/[a-zA-Z0-9._-]+/i.test(h)) socialLinks.instagram = h.split('?')[0];
+    else if (!socialLinks.twitter && /https?:\/\/(?:www\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i.test(h)) socialLinks.twitter = h.split('?')[0];
   }
 
   const cleanText = raw
@@ -761,26 +1024,10 @@ function extractReadablePageSignals(html, pageUrl) {
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
     .replace(/<\/(p|div|li|h[1-6]|tr|br|section|article|footer|header)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 4500);
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4500);
 
-  return {
-    pageUrl,
-    title,
-    metaDesc,
-    jsonLdBlocks,
-    telLinks: Array.from(new Set(telLinks)),
-    mailtoLinks: Array.from(new Set(mailtoLinks)),
-    waLinks: Array.from(new Set(waLinks)),
-    socialLinks,
-    cleanText
-  };
+  return { pageUrl, title, metaDesc, jsonLdBlocks, telLinks: Array.from(new Set(telLinks)), mailtoLinks: Array.from(new Set(mailtoLinks)), waLinks: Array.from(new Set(waLinks)), socialLinks, cleanText };
 }
 
 async function fetchSafePublicWebpage(rawUrl) {
@@ -788,16 +1035,12 @@ async function fetchSafePublicWebpage(rawUrl) {
   if (!currentUrl) throw new Error('URL is required.');
 
   if (isLoginWalledSocialHost(currentUrl)) {
-    return {
-      blockedBySite: true,
-      reason: 'Social platforms (Facebook/Instagram/TikTok) block automated page reading. Copy the About / Bio text from that page and paste it right into this box instead!'
-    };
+    return { blockedBySite: true, reason: 'Social platforms (Facebook/Instagram/TikTok) block automated page reading. Copy the About / Bio text from that page and paste it right into this box instead!' };
   }
 
   for (let hop = 0; hop < 4; hop++) {
     const parsed = new URL(currentUrl);
     await assertSafePublicHost(parsed);
-
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8500);
     let resp;
@@ -805,10 +1048,7 @@ async function fetchSafePublicWebpage(rawUrl) {
       resp = await fetch(currentUrl, {
         method: 'GET',
         redirect: 'manual',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; KedirectoryBot/1.0; +https://kedirectory.co.ke)',
-          'Accept': 'text/html,application/xhtml+xml,text/plain'
-        },
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; KedirectoryBot/1.0; +https://kedirectory.co.ke)', 'Accept': 'text/html,application/xhtml+xml,text/plain' },
         signal: controller.signal
       });
     } finally {
@@ -820,24 +1060,15 @@ async function fetchSafePublicWebpage(rawUrl) {
       if (!loc) break;
       currentUrl = new URL(loc, currentUrl).toString();
       if (isLoginWalledSocialHost(currentUrl)) {
-        return {
-          blockedBySite: true,
-          reason: 'This link redirected to a login-walled social page. Copy the About / Bio text from the page and paste it here instead!'
-        };
+        return { blockedBySite: true, reason: 'This link redirected to a login-walled social page. Copy the About / Bio text from the page and paste it here instead!' };
       }
       continue;
     }
 
     if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-      return {
-        blockedBySite: true,
-        reason: `This website blocked automated reading (HTTP ${resp.status}). Copy the business details text from the page and paste it here instead!`
-      };
+      return { blockedBySite: true, reason: `This website blocked automated reading (HTTP ${resp.status}). Copy the business details text from the page and paste it here instead!` };
     }
-
-    if (!resp.ok) {
-      throw new Error(`Website returned HTTP ${resp.status}.`);
-    }
+    if (!resp.ok) throw new Error(`Website returned HTTP ${resp.status}.`);
 
     const ctype = (resp.headers.get('content-type') || '').toLowerCase();
     if (ctype && !ctype.includes('text/html') && !ctype.includes('application/xhtml') && !ctype.includes('text/plain')) {
@@ -854,10 +1085,7 @@ async function fetchSafePublicWebpage(rawUrl) {
         if (done) break;
         totalBytes += value.byteLength;
         html += decoder.decode(value, { stream: true });
-        if (totalBytes >= 1500000) {
-          await reader.cancel().catch(() => {});
-          break;
-        }
+        if (totalBytes >= 1500000) { await reader.cancel().catch(() => {}); break; }
       }
       html += decoder.decode();
     } else {
@@ -866,68 +1094,47 @@ async function fetchSafePublicWebpage(rawUrl) {
 
     const signals = extractReadablePageSignals(html, currentUrl);
     if (!signals.cleanText || signals.cleanText.length < 40) {
-      return {
-        blockedBySite: true,
-        reason: 'Could not read visible text from that webpage (it may require JavaScript or login). Copy and paste the text from the page here instead!'
-      };
+      return { blockedBySite: true, reason: 'Could not read visible text from that webpage (it may require JavaScript or login). Copy and paste the text from the page here instead!' };
     }
-
-    return {
-      blockedBySite: false,
-      signals
-    };
+    return { blockedBySite: false, signals };
   }
 
   throw new Error('Too many redirects while loading URL.');
 }
 
-// In-memory per-UID rate limit for resolveMapLink (30 requests / 10 mins)
 const mapRateMap = new Map();
 
 function createGeoFunctions({ functions }) {
   const resolveMapLink = functions.runWith({ timeoutSeconds: 30 }).https.onCall(async (data, context) => {
-    if (!context.auth) {
-      throw new functions.https.HttpsError('unauthenticated', 'Please sign in first.');
-    }
-
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Please sign in first.');
     const uid = context.auth.uid;
     const now = Date.now();
     const rec = mapRateMap.get(uid) || { start: now, count: 0 };
-    if (now - rec.start > 10 * 60 * 1000) {
-      rec.start = now;
-      rec.count = 0;
-    }
+    if (now - rec.start > 10 * 60 * 1000) { rec.start = now; rec.count = 0; }
     rec.count += 1;
     mapRateMap.set(uid, rec);
-    if (rec.count > 30) {
-      throw new functions.https.HttpsError('resource-exhausted', 'Too many map link lookups. Please wait a few minutes.');
-    }
+    if (rec.count > 30) throw new functions.https.HttpsError('resource-exhausted', 'Too many map link lookups. Please wait a few minutes.');
 
     const rawUrl = String(data?.url || '').trim();
-    if (!rawUrl) {
-      throw new functions.https.HttpsError('invalid-argument', 'Please paste a Google Maps link.');
-    }
-
+    if (!rawUrl) throw new functions.https.HttpsError('invalid-argument', 'Please paste a Google Maps link.');
     try {
       const result = await resolveGoogleMapUrl(rawUrl);
-      return {
-        success: true,
-        ...result
-      };
+      return { success: true, ...result };
     } catch (err) {
       throw new functions.https.HttpsError('invalid-argument', err.message);
     }
   });
 
-  return {
-    resolveMapLink
-  };
+  return { resolveMapLink };
 }
 
 module.exports = {
   KENYA_TOWN_COUNTY_MAP,
+  KENYA_TOWN_CENTER_COORDS,
   isHindiLocation,
   lookupKenyaCounty,
+  lookupKenyaTownCenter,
+  resolveKenyaTownCenterAsync,
   isWithinKenyaBounds,
   parseGoogleMapsUrl,
   resolveGoogleMapUrl,

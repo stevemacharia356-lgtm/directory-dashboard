@@ -172,7 +172,8 @@ function sanitizeOwnerUpdatePayload(rawData) {
     const lat = Number(src.coordinates.lat);
     const lng = Number(src.coordinates.lng);
     if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-      clean.coordinates = { lat, lng };
+      clean.coordinates = { lat: Math.round(lat * 1000000) / 1000000, lng: Math.round(lng * 1000000) / 1000000 };
+      clean.coordinatesSource = 'exact_pin';
     }
   }
 
@@ -268,7 +269,6 @@ RULES:
     return trimmed;
   }
 }
-
 async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Date()) {
   let aiUpdateCount = oldListing.aiUpdateCount || 0;
   let aiUpdateResetAt = oldListing.aiUpdateResetAt ? new Date(oldListing.aiUpdateResetAt) : null;
@@ -406,7 +406,6 @@ function syncBusinessMirrorFields(bizObj) {
 // ============================================
 // AI HELPERS (TASK-ROUTED MULTI-PROVIDER MATRIX + LEGACY FALLBACK)
 // ============================================
-
 async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType = null) {
   const deepseekKey = process.env.DEEPSEEK_API_KEY || functions.config().deepseek?.key;
   if (!deepseekKey) throw new Error('DeepSeek API key not configured.');
@@ -599,7 +598,6 @@ exports.rebuildSemanticIndex = functions.runWith({ timeoutSeconds: 300, memory: 
     throw new functions.https.HttpsError('internal', error.message);
   }
 });
-
 // ============================================
 // 4. AI: GENERATE NICHE FIELDS (ADMIN ONLY)
 // ============================================
@@ -1127,9 +1125,8 @@ exports.adminGetClaims = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError('internal', error.message);
   }
 });
-
 // ============================================
-// 13. ADMIN: APPROVE CLAIM (DIRECTORIES + STANDALONE BUSINESSES + WORKER NOTIFY)
+// 13. ADMIN: APPROVE CLAIM (45-DAY TRIAL + 20 FREE SMS + DIRECTORIES + STANDALONE BUSINESSES + WORKER NOTIFY)
 // ============================================
 exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
@@ -1142,7 +1139,7 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
   try {
     const now = new Date();
     const nowIso = now.toISOString();
-    const trialEnd = new Date(now.getTime() + (14 * 24 * 60 * 60 * 1000));
+    const trialEnd = new Date(now.getTime() + (45 * 24 * 60 * 60 * 1000));
     const resetIso = new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString();
 
     const claimRef = admin.firestore().collection('claims').doc(claimId);
@@ -1229,11 +1226,24 @@ exports.adminApproveClaim = functions.https.onCall(async (data, context) => {
 
     await markBuildDirty(`Approved claim ${directoryId}/${listingId}`);
 
+    // Auto-credit 20 free welcome SMS alerts once per owner
+    try {
+      if (lifecycleModule && lifecycleModule.helpers && typeof lifecycleModule.helpers.creditWelcomeSmsIfEligible === 'function') {
+        await lifecycleModule.helpers.creditWelcomeSmsIfEligible({
+          ownerUid,
+          ownerEmail: claimOwnerEmail,
+          sourceLabel: `claimed listing ${directoryId}/${listingId}`
+        });
+      }
+    } catch (smsCreditErr) {
+      console.warn('[adminApproveClaim] welcome SMS credit warning:', smsCreditErr.message);
+    }
+
     if (workerNotifyInfo) {
       await lifecycleModule.helpers.createWorkerNotification({
         ...workerNotifyInfo,
         type: 'page_claimed',
-        message: `Great news! "${workerNotifyInfo.targetName}" was claimed by its business owner and started its 14-day trial.`
+        message: `Great news! "${workerNotifyInfo.targetName}" was claimed by its business owner and started its 45-day trial.`
       }).catch(() => {});
     }
 
@@ -1465,6 +1475,7 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
         : `Data saved. No AI-triggering fields changed.`
   };
 });
+
 // ============================================
 // 17. OWNER: SUBMIT PAYMENT REQUEST (DIRECTORIES + BUSINESSES)
 // ============================================
@@ -2298,7 +2309,9 @@ const selfCreationModule = require('./self-creation')({
   nicheEngine,
   aiBundles,
   lifecycleHelpers: lifecycleModule.helpers,
-  markBuildDirty
+  markBuildDirty,
+  getImagesBucket,
+  imagesBucket: IMAGES_BUCKET
 });
 
 workerModule = require('./worker')({
@@ -2324,7 +2337,8 @@ const analyticsModule = require('./analytics')({
   admin,
   isAdmin,
   isListingLocked,
-  requireActiveWorker: (ctx) => workerModule.requireActiveWorker(ctx)
+  requireActiveWorker: (ctx) => workerModule.requireActiveWorker(ctx),
+  lifecycleHelpers: lifecycleModule.helpers
 });
 
 // ============================================

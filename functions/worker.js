@@ -2,7 +2,8 @@
 const crypto = require('crypto');
 const sharp = require('sharp');
 const { FieldValue } = require('firebase-admin/firestore');
-const { lookupKenyaCounty, isHindiLocation } = require('./utils-geo');
+const { lookupKenyaCounty, isHindiLocation, resolveKenyaTownCenterAsync } = require('./utils-geo');
+const { generateAndUploadBrandedBanner } = require('./utils-banner');
 
 const WORKER_CREATE_COOLDOWN_MS = 60 * 1000;
 const WORKER_MAX_CREATES_PER_DAY = 25;
@@ -132,7 +133,7 @@ module.exports = function createWorkerModule({
       const lat = Number(src.coordinates.lat);
       const lng = Number(src.coordinates.lng);
       if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-        coordinates = { lat, lng };
+        coordinates = { lat: Math.round(lat * 1000000) / 1000000, lng: Math.round(lng * 1000000) / 1000000 };
       }
     }
 
@@ -259,7 +260,6 @@ module.exports = function createWorkerModule({
       }
     }
 
-    // Check daily new niche limit before running AI
     const nowMs = Date.now();
     const limitSnap = await db.collection('workerRateLimits').doc(uid).get();
     const ld = limitSnap.exists ? limitSnap.data() : null;
@@ -287,7 +287,7 @@ module.exports = function createWorkerModule({
   });
 
   // =========================================================================
-  // 2. WORKER COVER/HERO PHOTO UPLOAD (SINGLE BUSINESS PHOTO ONLY — NO GALLERY)
+  // 2. WORKER COVER/HERO PHOTO UPLOAD (SINGLE BUSINESS PHOTO ONLY)
   // =========================================================================
   const workerUploadPhoto = functions.runWith({ timeoutSeconds: 120, memory: '512MB' }).https.onCall(async (data, context) => {
     const { uid } = await requireActiveWorker(context);
@@ -368,11 +368,10 @@ module.exports = function createWorkerModule({
       throw new functions.https.HttpsError('internal', 'Failed to upload photo: ' + err.message);
     }
   });
-
+// =========================================================================
+  // 3. WORKER: CREATE HYBRID BUSINESS PAGE (BRAIN MATCHER + AUTO GPS & COVER BANNER)
   // =========================================================================
-  // 3. WORKER: CREATE HYBRID BUSINESS PAGE (BRAIN MATCHER AUTO-ROUTING)
-  // =========================================================================
-  const workerCreateBusinessPage = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
+  const workerCreateBusinessPage = functions.runWith({ timeoutSeconds: 300, memory: '512MB' }).https.onCall(async (data, context) => {
     const { uid } = await requireActiveWorker(context);
     const clean = sanitizeWorkerBusinessPayload(data, { requireAll: true });
 
@@ -400,6 +399,17 @@ module.exports = function createWorkerModule({
       createdByWorkerUid: uid,
       workerSource: 'worker_app'
     });
+
+    // Resolve GPS pin: exact pin if provided, else auto unlimited town-center fallback
+    let finalCoords = clean.coordinates;
+    let coordsSource = finalCoords ? 'exact_pin' : 'town_center';
+    if (!finalCoords) {
+      const townResolved = await resolveKenyaTownCenterAsync(clean.locationDisplay, clean.county, db);
+      if (townResolved) {
+        finalCoords = { lat: townResolved.lat, lng: townResolved.lng };
+        coordsSource = 'town_center';
+      }
+    }
 
     // Run Brain Matcher to decide existing published directory vs standalone niche_location
     const brainMatch = await selfCreationInternal.runBrainMatcher({
@@ -451,7 +461,6 @@ module.exports = function createWorkerModule({
       const targetDirId = brainMatch.bestDirectory.directoryId;
       const dirRef = db.collection('directories').doc(targetDirId);
 
-      // Compute unique slug across BOTH directories and businesses
       const dirSnapPre = await dirRef.get();
       if (!dirSnapPre.exists) {
         throw new functions.https.HttpsError('not-found', 'Matched directory no longer exists.');
@@ -462,13 +471,36 @@ module.exports = function createWorkerModule({
         businessSlug: slugify(clean.name)
       });
 
+      // Auto Branded Cover Banner if no photo was uploaded
+      let thumbnail = clean.thumbnail;
+      let thumbnailAlt = clean.thumbnailAlt;
+      let thumbnailSource = thumbnail ? 'uploaded' : '';
+      if (!thumbnail && typeof getImagesBucket === 'function') {
+        try {
+          const banner = await generateAndUploadBrandedBanner({
+            getImagesBucket,
+            imagesBucket: IMAGES_BUCKET,
+            directorySlug: dirSlug,
+            businessSlug: urlCheck.uniqueSlug,
+            businessName: clean.name,
+            nicheDisplay: ensuredNiche.nicheName,
+            locationDisplay: clean.locationDisplay,
+            county: clean.county || ''
+          });
+          thumbnail = banner.url;
+          thumbnailAlt = banner.altText;
+          thumbnailSource = banner.thumbnailSource;
+        } catch (bannerErr) {
+          console.warn('[workerCreateBusinessPage] auto banner fallback skipped:', bannerErr.message);
+        }
+      }
+
       const createdResult = await db.runTransaction(async (t) => {
         const dSnap = await t.get(dirRef);
         if (!dSnap.exists) throw new Error('Directory missing.');
         const dData = dSnap.data();
         const listings = Array.isArray(dData.listings) ? [...dData.listings] : [];
 
-        // Re-check slug inside transaction
         const usedSlugs = new Set(listings.map(l => slugify(l.slug || l.id)));
         let finalSlug = urlCheck.uniqueSlug;
         let idx = 2;
@@ -494,13 +526,15 @@ module.exports = function createWorkerModule({
           summary: aiBundle.summary,
           directions: clean.directions,
           hours: clean.hours,
-          coordinates: clean.coordinates || { lat: 0, lng: 0 },
+          coordinates: finalCoords || { lat: 0, lng: 0 },
+          coordinatesSource: coordsSource,
           socialLinks: clean.socialLinks,
           nicheSpecific: clean.nicheSpecific,
           gallery: [],
-          thumbnail: clean.thumbnail,
-          thumbnailAlt: clean.thumbnailAlt || `${clean.name} photo`,
-          thumbnailStatus: clean.thumbnail ? 'ready' : '',
+          thumbnail,
+          thumbnailAlt: thumbnailAlt || `${clean.name} photo`,
+          thumbnailStatus: thumbnail ? 'ready' : '',
+          thumbnailSource,
           faqs: aiBundle.faqs,
           blog: aiBundle.blog,
           directoryPosition: maxPos + 1,
@@ -573,6 +607,29 @@ module.exports = function createWorkerModule({
       businessSlug: slugify(clean.name)
     });
 
+    let thumbnail = clean.thumbnail;
+    let thumbnailAlt = clean.thumbnailAlt;
+    let thumbnailSource = thumbnail ? 'uploaded' : '';
+    if (!thumbnail && typeof getImagesBucket === 'function') {
+      try {
+        const banner = await generateAndUploadBrandedBanner({
+          getImagesBucket,
+          imagesBucket: IMAGES_BUCKET,
+          directorySlug: urlCheck.routeDirectory,
+          businessSlug: urlCheck.uniqueSlug,
+          businessName: clean.name,
+          nicheDisplay: ensuredNiche.nicheName,
+          locationDisplay: clean.locationDisplay,
+          county: clean.county || ''
+        });
+        thumbnail = banner.url;
+        thumbnailAlt = banner.altText;
+        thumbnailSource = banner.thumbnailSource;
+      } catch (bannerErr) {
+        console.warn('[workerCreateBusinessPage] auto banner fallback skipped:', bannerErr.message);
+      }
+    }
+
     const bizDoc = syncBusinessMirrorFields({
       id: urlCheck.uniqueDocId,
       slug: urlCheck.uniqueSlug,
@@ -594,14 +651,18 @@ module.exports = function createWorkerModule({
       summary: aiBundle.summary,
       directions: clean.directions,
       hours: clean.hours,
-      coordinates: clean.coordinates,
+      coordinates: finalCoords || null,
+      coordinatesSource: coordsSource,
       socialLinks: clean.socialLinks,
       nicheSpecific: clean.nicheSpecific,
       services: [],
       gallery: [],
-      thumbnail: clean.thumbnail,
-      thumbnailAlt: clean.thumbnailAlt || `${clean.name} photo`,
-      thumbnailStatus: clean.thumbnail ? 'ready' : '',
+      thumbnail,
+      thumbnailAlt: thumbnailAlt || `${clean.name} photo`,
+      thumbnailStatus: thumbnail ? 'ready' : '',
+      thumbnailSource,
+      heroImage: thumbnail,
+      heroImageAlt: thumbnailAlt || `${clean.name} photo`,
       faqs: aiBundle.faqs,
       blog: aiBundle.blog,
       ownerStory: '',
@@ -643,7 +704,6 @@ module.exports = function createWorkerModule({
       actionTab: 'business'
     }).catch(() => {});
 
-    // Check if this town+niche just reached 3+ standalone pages -> notify Admin of Directory Opportunity
     try {
       const opps = await lifecycleHelpers.scanDirectoryOpportunities(3);
       const matchOpp = opps.find(o => o.nicheSlug === ensuredNiche.nicheSlug && o.locationSlug === clean.locationSlug);
@@ -679,9 +739,9 @@ module.exports = function createWorkerModule({
   });
 
   // =========================================================================
-  // 4. WORKER: CREATE DIRECTORY (EXACT MIRROR OF ADMIN CREATE DIRECTORY JOURNEY)
+  // 4. WORKER: CREATE DIRECTORY
   // =========================================================================
-  const workerCreateDirectory = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
+  const workerCreateDirectory = functions.runWith({ timeoutSeconds: 300, memory: '512MB' }).https.onCall(async (data, context) => {
     const { uid } = await requireActiveWorker(context);
     const src = data && typeof data === 'object' ? data : {};
 
@@ -703,21 +763,18 @@ module.exports = function createWorkerModule({
 
     await enforceWorkerCreateRateLimit(uid);
 
-    // Ensure niche exists safely
     const ensuredNiche = await nicheEngine.ensureNicheSafe({
       nicheName: rawNiche,
       createdByWorkerUid: uid,
       workerSource: 'worker_app'
     });
 
-    // Exact slug rule matching js/directories.js: [nicheSlug, categoryTag?, locationSlug].join('-')
     const slugParts = [ensuredNiche.nicheSlug];
     if (categoryTag) slugParts.push(slugify(categoryTag));
     const locationSlug = slugify(locationDisplay);
     slugParts.push(locationSlug);
     const dirSlug = slugParts.filter(Boolean).join('-');
 
-    // Duplicate directory check BEFORE running AI
     const dirRef = db.collection('directories').doc(dirSlug);
     const existingDir = await dirRef.get();
     if (existingDir.exists) {
@@ -727,7 +784,6 @@ module.exports = function createWorkerModule({
       );
     }
 
-    // Optional (recommended) first business listing so no empty 0-listing directory is created
     let firstListingClean = null;
     if (src.firstListing && typeof src.firstListing === 'object' && String(src.firstListing.name || '').trim()) {
       firstListingClean = sanitizeWorkerBusinessPayload({
@@ -751,7 +807,6 @@ module.exports = function createWorkerModule({
       }
     }
 
-    // Generate Directory 2-in-1 bundle (and first listing 3-in-1 bundle if provided) IN MEMORY FIRST
     let dirBundle;
     let firstListingBundle = null;
     try {
@@ -803,6 +858,40 @@ module.exports = function createWorkerModule({
         routeDirectory: dirSlug,
         businessSlug: slugify(firstListingClean.name)
       });
+
+      let firstCoords = firstListingClean.coordinates;
+      let firstCoordsSource = firstCoords ? 'exact_pin' : 'town_center';
+      if (!firstCoords) {
+        const tr = await resolveKenyaTownCenterAsync(locationDisplay, county, db);
+        if (tr) {
+          firstCoords = { lat: tr.lat, lng: tr.lng };
+          firstCoordsSource = 'town_center';
+        }
+      }
+
+      let thumbnail = firstListingClean.thumbnail;
+      let thumbnailAlt = firstListingClean.thumbnailAlt;
+      let thumbnailSource = thumbnail ? 'uploaded' : '';
+      if (!thumbnail && typeof getImagesBucket === 'function') {
+        try {
+          const banner = await generateAndUploadBrandedBanner({
+            getImagesBucket,
+            imagesBucket: IMAGES_BUCKET,
+            directorySlug: dirSlug,
+            businessSlug: urlCheck.uniqueSlug,
+            businessName: firstListingClean.name,
+            nicheDisplay: ensuredNiche.nicheName,
+            locationDisplay,
+            county
+          });
+          thumbnail = banner.url;
+          thumbnailAlt = banner.altText;
+          thumbnailSource = banner.thumbnailSource;
+        } catch (bannerErr) {
+          console.warn('[workerCreateDirectory] auto banner fallback skipped:', bannerErr.message);
+        }
+      }
+
       listingsArr.push({
         id: urlCheck.uniqueSlug,
         slug: urlCheck.uniqueSlug,
@@ -816,13 +905,15 @@ module.exports = function createWorkerModule({
         summary: firstListingBundle.summary,
         directions: firstListingClean.directions,
         hours: firstListingClean.hours,
-        coordinates: firstListingClean.coordinates || { lat: 0, lng: 0 },
+        coordinates: firstCoords || { lat: 0, lng: 0 },
+        coordinatesSource: firstCoordsSource,
         socialLinks: firstListingClean.socialLinks,
         nicheSpecific: firstListingClean.nicheSpecific,
         gallery: [],
-        thumbnail: firstListingClean.thumbnail,
-        thumbnailAlt: firstListingClean.thumbnailAlt || `${firstListingClean.name} photo`,
-        thumbnailStatus: firstListingClean.thumbnail ? 'ready' : '',
+        thumbnail,
+        thumbnailAlt: thumbnailAlt || `${firstListingClean.name} photo`,
+        thumbnailStatus: thumbnail ? 'ready' : '',
+        thumbnailSource,
         faqs: firstListingBundle.faqs,
         blog: firstListingBundle.blog,
         directoryPosition: 1,
@@ -900,7 +991,7 @@ module.exports = function createWorkerModule({
   });
 
   // =========================================================================
-  // 5. WORKER: UPDATE UNCLAIMED PAGE (SMART-DIFF + 3 AI REGENS CAP)
+  // 5. WORKER: UPDATE UNCLAIMED PAGE
   // =========================================================================
   const workerUpdatePage = functions.runWith({ timeoutSeconds: 300 }).https.onCall(async (data, context) => {
     const { uid } = await requireActiveWorker(context);
@@ -936,10 +1027,10 @@ module.exports = function createWorkerModule({
         ...(clean.summary ? { summary: clean.summary } : {}),
         ...(clean.directions ? { directions: clean.directions } : {}),
         ...(clean.hours ? { hours: clean.hours } : {}),
-        ...(clean.coordinates ? { coordinates: clean.coordinates } : {}),
+        ...(clean.coordinates ? { coordinates: clean.coordinates, coordinatesSource: 'exact_pin' } : {}),
         ...(updates.socialLinks !== undefined ? { socialLinks: clean.socialLinks } : {}),
         ...(updates.nicheSpecific !== undefined ? { nicheSpecific: clean.nicheSpecific } : {}),
-        ...(clean.thumbnail ? { thumbnail: clean.thumbnail, thumbnailStatus: 'ready' } : {}),
+        ...(clean.thumbnail ? { thumbnail: clean.thumbnail, thumbnailStatus: 'ready', thumbnailSource: 'uploaded' } : {}),
         ...(updates.thumbnailAlt !== undefined ? { thumbnailAlt: clean.thumbnailAlt } : {}),
         lastEditedAt: nowIso
       };
@@ -973,7 +1064,6 @@ module.exports = function createWorkerModule({
       return { success: true, aiRegenerated };
     }
 
-    // Listing inside directories/{directoryId}
     const dirRef = db.collection('directories').doc(String(directoryId));
     const preSnap = await dirRef.get();
     if (!preSnap.exists) throw new functions.https.HttpsError('not-found', 'Directory not found.');
@@ -998,10 +1088,10 @@ module.exports = function createWorkerModule({
       ...(clean.summary ? { summary: clean.summary } : {}),
       ...(clean.directions ? { directions: clean.directions } : {}),
       ...(clean.hours ? { hours: clean.hours } : {}),
-      ...(clean.coordinates ? { coordinates: clean.coordinates } : {}),
+      ...(clean.coordinates ? { coordinates: clean.coordinates, coordinatesSource: 'exact_pin' } : {}),
       ...(updates.socialLinks !== undefined ? { socialLinks: clean.socialLinks } : {}),
       ...(updates.nicheSpecific !== undefined ? { nicheSpecific: clean.nicheSpecific } : {}),
-      ...(clean.thumbnail ? { thumbnail: clean.thumbnail, thumbnailStatus: 'ready' } : {}),
+      ...(clean.thumbnail ? { thumbnail: clean.thumbnail, thumbnailStatus: 'ready', thumbnailSource: 'uploaded' } : {}),
       ...(updates.thumbnailAlt !== undefined ? { thumbnailAlt: clean.thumbnailAlt } : {}),
       lastEditedAt: nowIso
     };
@@ -1042,10 +1132,10 @@ module.exports = function createWorkerModule({
         ...(clean.summary ? { summary: clean.summary } : {}),
         ...(clean.directions ? { directions: clean.directions } : {}),
         ...(clean.hours ? { hours: clean.hours } : {}),
-        ...(clean.coordinates ? { coordinates: clean.coordinates } : {}),
+        ...(clean.coordinates ? { coordinates: clean.coordinates, coordinatesSource: 'exact_pin' } : {}),
         ...(updates.socialLinks !== undefined ? { socialLinks: clean.socialLinks } : {}),
         ...(updates.nicheSpecific !== undefined ? { nicheSpecific: clean.nicheSpecific } : {}),
-        ...(clean.thumbnail ? { thumbnail: clean.thumbnail, thumbnailStatus: 'ready' } : {}),
+        ...(clean.thumbnail ? { thumbnail: clean.thumbnail, thumbnailStatus: 'ready', thumbnailSource: 'uploaded' } : {}),
         ...(updates.thumbnailAlt !== undefined ? { thumbnailAlt: clean.thumbnailAlt } : {}),
         lastEditedAt: nowIso
       };
@@ -1069,7 +1159,7 @@ module.exports = function createWorkerModule({
   });
 
   // =========================================================================
-  // 6. WORKER: GET STRIPPED PIPELINE PROJECTION (INDEXED — NO FULL SCAN)
+  // 6. WORKER: GET STRIPPED PIPELINE PROJECTION
   // =========================================================================
   const workerGetMyPipeline = functions.https.onCall(async (data, context) => {
     const { uid } = await requireActiveWorker(context);
@@ -1103,8 +1193,7 @@ module.exports = function createWorkerModule({
     dirsSnap.forEach(doc => {
       const d = doc.data();
       const dirSlug = d.directory || doc.id;
-      const listings = Array.isArray(d.listings) ? d.listings : [];
-      for (const l of listings) {
+      for (const l of (Array.isArray(d.listings) ? d.listings : [])) {
         if (!l || l.createdByWorkerUid !== uid) continue;
         const standingStatus = deriveStanding(l);
         const liveOnSite = isLiveBuilt(l);
@@ -1189,9 +1278,7 @@ module.exports = function createWorkerModule({
   const workerTriggerPublish = functions.https.onCall(async (data, context) => {
     const { uid } = await requireActiveWorker(context);
     const githubToken = (process.env.GITHUB_TOKEN || (functions.config().github && functions.config().github.token) || '').trim();
-    if (!githubToken) {
-      throw new functions.https.HttpsError('internal', 'GitHub dispatch token not configured.');
-    }
+    if (!githubToken) throw new functions.https.HttpsError('internal', 'GitHub dispatch token not configured.');
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -1217,9 +1304,7 @@ module.exports = function createWorkerModule({
       return { ok: true };
     });
 
-    if (!gate.ok) {
-      return { success: true, queuedAlready: true, message: gate.reason };
-    }
+    if (!gate.ok) return { success: true, queuedAlready: true, message: gate.reason };
 
     const resp = await fetch('https://api.github.com/repos/stevemacharia356-lgtm/directory-engine/dispatches', {
       method: 'POST',
@@ -1231,9 +1316,7 @@ module.exports = function createWorkerModule({
       body: JSON.stringify({ event_type: 'manual-deploy' })
     });
 
-    if (!resp.ok) {
-      throw new functions.https.HttpsError('internal', `GitHub API responded with ${resp.status}`);
-    }
+    if (!resp.ok) throw new functions.https.HttpsError('internal', `GitHub API responded with ${resp.status}`);
 
     return {
       success: true,
@@ -1320,9 +1403,7 @@ module.exports = function createWorkerModule({
       return { success: true, updated: snap.size };
     }
 
-    if (!notificationId) {
-      throw new functions.https.HttpsError('invalid-argument', 'notificationId is required.');
-    }
+    if (!notificationId) throw new functions.https.HttpsError('invalid-argument', 'notificationId is required.');
     const ref = db.collection('workerNotifications').doc(String(notificationId));
     const snap = await ref.get();
     if (!snap.exists) throw new functions.https.HttpsError('not-found', 'Notification not found.');
@@ -1335,34 +1416,21 @@ module.exports = function createWorkerModule({
   // 9. ADMIN: WORKER ACCOUNT PROVISIONING & INSTANT REVOCATION
   // =========================================================================
   const adminCreateWorker = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
     const email = String(data?.email || '').trim().toLowerCase();
     const name = String(data?.name || '').trim().slice(0, 100);
     const phone = String(data?.phone || '').trim().slice(0, 40);
 
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new functions.https.HttpsError('invalid-argument', 'Valid email is required.');
-    }
-    if (email === ADMIN_EMAIL.toLowerCase()) {
-      throw new functions.https.HttpsError('invalid-argument', 'Cannot provision Master Admin email as a worker.');
-    }
-    if (name.length < 2) {
-      throw new functions.https.HttpsError('invalid-argument', 'Worker name is required.');
-    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new functions.https.HttpsError('invalid-argument', 'Valid email is required.');
+    if (email === ADMIN_EMAIL.toLowerCase()) throw new functions.https.HttpsError('invalid-argument', 'Cannot provision Master Admin email as a worker.');
+    if (name.length < 2) throw new functions.https.HttpsError('invalid-argument', 'Worker name is required.');
 
-    let userRecord;
-    let tempPassword = null;
-    let existingUser = false;
-
+    let userRecord, tempPassword = null, existingUser = false;
     try {
       userRecord = await admin.auth().getUserByEmail(email);
       existingUser = true;
-      if (userRecord.uid === ADMIN_UID) {
-        throw new functions.https.HttpsError('invalid-argument', 'Cannot provision Master Admin as a worker.');
-      }
+      if (userRecord.uid === ADMIN_UID) throw new functions.https.HttpsError('invalid-argument', 'Cannot provision Master Admin as a worker.');
       if (data?.resetTempPassword) {
         tempPassword = generateTempPassword();
         await admin.auth().updateUser(userRecord.uid, { password: tempPassword, displayName: name });
@@ -1370,35 +1438,17 @@ module.exports = function createWorkerModule({
     } catch (err) {
       if (err.code === 'auth/user-not-found') {
         tempPassword = generateTempPassword();
-        userRecord = await admin.auth().createUser({
-          email,
-          password: tempPassword,
-          displayName: name
-        });
+        userRecord = await admin.auth().createUser({ email, password: tempPassword, displayName: name });
       } else {
         throw err;
       }
     }
 
-    // Merge custom claims so existing claims are never wiped
     const currentClaims = userRecord.customClaims || {};
-    await admin.auth().setCustomUserClaims(userRecord.uid, {
-      ...currentClaims,
-      worker: true
-    });
+    await admin.auth().setCustomUserClaims(userRecord.uid, { ...currentClaims, worker: true });
 
     const nowIso = new Date().toISOString();
-    const workerDoc = {
-      uid: userRecord.uid,
-      email,
-      name,
-      phone,
-      active: true,
-      createdAt: nowIso,
-      createdBy: context.auth.uid,
-      lastSeenAt: null
-    };
-
+    const workerDoc = { uid: userRecord.uid, email, name, phone, active: true, createdAt: nowIso, createdBy: context.auth.uid, lastSeenAt: null };
     await db.collection('workers').doc(userRecord.uid).set(workerDoc, { merge: true });
 
     return {
@@ -1406,14 +1456,12 @@ module.exports = function createWorkerModule({
       worker: workerDoc,
       existingUser,
       tempPassword,
-      loginUrl: 'https://workers.kedirectory.co.ke'
+      loginUrl: 'https://employee.kedirectory.co.ke'
     };
   });
 
   const adminListWorkers = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
     const [workersSnap, dirsSnap, bizSnap, nichesSnap] = await Promise.all([
       db.collection('workers').orderBy('createdAt', 'desc').get(),
@@ -1451,12 +1499,7 @@ module.exports = function createWorkerModule({
     workersSnap.forEach(doc => {
       const w = doc.data();
       const st = statsByUid.get(doc.id) || { pages: 0, claimed: 0 };
-      workers.push({
-        id: doc.id,
-        ...w,
-        pagesCreated: st.pages,
-        pagesClaimed: st.claimed
-      });
+      workers.push({ id: doc.id, ...w, pagesCreated: st.pages, pagesClaimed: st.claimed });
     });
 
     const workerNiches = [];
@@ -1478,17 +1521,11 @@ module.exports = function createWorkerModule({
   });
 
   const adminSetWorkerActive = functions.https.onCall(async (data, context) => {
-    if (!isAdmin(context)) {
-      throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
-    }
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
     const uid = String(data?.uid || '').trim();
     const active = data?.active;
-    if (!uid || typeof active !== 'boolean') {
-      throw new functions.https.HttpsError('invalid-argument', 'uid and boolean active are required.');
-    }
-    if (uid === ADMIN_UID) {
-      throw new functions.https.HttpsError('invalid-argument', 'Cannot modify Master Admin.');
-    }
+    if (!uid || typeof active !== 'boolean') throw new functions.https.HttpsError('invalid-argument', 'uid and boolean active are required.');
+    if (uid === ADMIN_UID) throw new functions.https.HttpsError('invalid-argument', 'Cannot modify Master Admin.');
 
     const wRef = db.collection('workers').doc(uid);
     const wSnap = await wRef.get();
@@ -1496,21 +1533,11 @@ module.exports = function createWorkerModule({
 
     const userRecord = await admin.auth().getUser(uid);
     const claims = { ...(userRecord.customClaims || {}) };
-    if (active) {
-      claims.worker = true;
-    } else {
-      delete claims.worker;
-    }
+    if (active) claims.worker = true; else delete claims.worker;
 
     await admin.auth().setCustomUserClaims(uid, claims);
-    if (!active) {
-      await admin.auth().revokeRefreshTokens(uid);
-    }
-
-    await wRef.update({
-      active,
-      updatedAt: new Date().toISOString()
-    });
+    if (!active) await admin.auth().revokeRefreshTokens(uid);
+    await wRef.update({ active, updatedAt: new Date().toISOString() });
 
     return { success: true, uid, active };
   });
