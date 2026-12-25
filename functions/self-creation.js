@@ -414,8 +414,7 @@ async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
       await nicheRef.set(updates, { merge: true });
     }
   }
-
-  // =========================================================================
+// =========================================================================
   // 1. PUBLIC/AUTH: CHECK DUPLICATE BEFORE SUBMISSION
   // =========================================================================
   const checkBusinessDuplicate = functions.runWith({ timeoutSeconds: 60 }).https.onCall(async (data, context) => {
@@ -591,6 +590,34 @@ async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
       }
     }
 
+    async function notifyOwnerFailure(targetType, targetId, errMsg) {
+      const cleanErr = String(errMsg || 'Unknown error').slice(0, 300);
+      if (lifecycleHelpers && typeof lifecycleHelpers.createOwnerNotification === 'function' && sub.ownerUid) {
+        await lifecycleHelpers.createOwnerNotification({
+          ownerUid: sub.ownerUid,
+          type: 'page_creation_failed',
+          targetType,
+          targetId,
+          message: `We encountered a temporary issue while setting up "${sub.name || 'your business'}". Our team has been alerted and will complete it shortly.`,
+          errorDetail: cleanErr
+        }).catch(() => {});
+      }
+      if (lifecycleHelpers && typeof lifecycleHelpers.createAdminNotification === 'function') {
+        await lifecycleHelpers.createAdminNotification({
+          type: 'creation_failed',
+          title: `Submission Approval Failed: ${sub.name || submissionId}`,
+          message: `Mode: ${mode} | ${cleanErr}`,
+          targetType,
+          directoryId: mode === 'existing_directory' ? (targetDirectoryId || null) : '__business__',
+          targetId: targetId || submissionId,
+          targetName: sub.name || '',
+          ownerPhone: sub.phoneDisplay || sub.phone || '',
+          actionTab: 'claims',
+          meta: { submissionId, mode, error: cleanErr }
+        }).catch(() => {});
+      }
+    }
+
     async function generateInitialContent(bizContext, nicheDisplay, locationDisplay) {
       if (aiBundles && typeof aiBundles.generateListingContentBundle === 'function') {
         const bundle = await aiBundles.generateListingContentBundle({ listingData: bizContext, nicheDisplay, locationDisplay });
@@ -610,7 +637,12 @@ async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
       if (!dirDoc.exists) throw new functions.https.HttpsError('not-found', 'Target directory not found.');
 
       const dirData = dirDoc.data();
-      await ensureNicheFieldsExist(dirData.nicheSlug || sub.nicheSlug, dirData.nicheDisplay || sub.nicheDisplay);
+      try {
+        await ensureNicheFieldsExist(dirData.nicheSlug || sub.nicheSlug, dirData.nicheDisplay || sub.nicheDisplay);
+      } catch (nicheErr) {
+        await notifyOwnerFailure('listing', dirDoc.id, `Niche setup failed: ${nicheErr.message}`);
+        throw new functions.https.HttpsError('internal', `Could not initialize niche fields: ${nicheErr.message}`);
+      }
 
       const dirSlug = dirData.directory || dirDoc.id;
       const requestedSlug = slugify(customBusinessSlug || sub.name) || 'business';
@@ -626,11 +658,17 @@ async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
         return Number.isFinite(p) && p < 900 && p > max ? p : max;
       }, 0);
 
-      const aiOut = await generateInitialContent(
-        { name: sub.name, summary: sub.summary, directions: sub.directions, hours: sub.hours, phone: sub.phone, phoneDisplay: sub.phoneDisplay, whatsapp: sub.whatsapp },
-        dirData.nicheDisplay || sub.nicheDisplay,
-        dirData.locationDisplay || sub.location
-      );
+      let aiOut;
+      try {
+        aiOut = await generateInitialContent(
+          { name: sub.name, summary: sub.summary, directions: sub.directions, hours: sub.hours, phone: sub.phone, phoneDisplay: sub.phoneDisplay, whatsapp: sub.whatsapp },
+          dirData.nicheDisplay || sub.nicheDisplay,
+          dirData.locationDisplay || sub.location
+        );
+      } catch (aiErr) {
+        await notifyOwnerFailure('listing', `${dirSlug}/${finalSlug}`, `AI content generation failed: ${aiErr.message}`);
+        throw new functions.https.HttpsError('internal', `AI content generation failed: ${aiErr.message}`);
+      }
 
       // Auto Branded Cover Banner generator if no photo submitted
       let thumbnail = String(sub.thumbnail || '').trim();
@@ -730,17 +768,28 @@ async function ensureNicheFieldsExist(nicheSlug, nicheDisplay) {
 
     let resolvedNicheSlug = cleanNicheSlug;
     let resolvedNicheDisplay = sub.nicheDisplay;
-    const ensured = await ensureNicheFieldsExist(cleanNicheSlug, sub.nicheDisplay);
-    if (ensured && ensured.nicheSlug) {
-      resolvedNicheSlug = ensured.nicheSlug;
-      resolvedNicheDisplay = ensured.nicheName || resolvedNicheDisplay;
+    try {
+      const ensured = await ensureNicheFieldsExist(cleanNicheSlug, sub.nicheDisplay);
+      if (ensured && ensured.nicheSlug) {
+        resolvedNicheSlug = ensured.nicheSlug;
+        resolvedNicheDisplay = ensured.nicheName || resolvedNicheDisplay;
+      }
+    } catch (nicheErr) {
+      await notifyOwnerFailure('business', urlCheck.uniqueDocId, `Niche setup failed: ${nicheErr.message}`);
+      throw new functions.https.HttpsError('internal', `Could not initialize niche fields: ${nicheErr.message}`);
     }
 
-    const aiOut = await generateInitialContent(
-      { name: sub.name, summary: sub.summary, directions: sub.directions, hours: sub.hours, phone: sub.phone, phoneDisplay: sub.phoneDisplay, whatsapp: sub.whatsapp },
-      resolvedNicheDisplay,
-      sub.location
-    );
+    let aiOut;
+    try {
+      aiOut = await generateInitialContent(
+        { name: sub.name, summary: sub.summary, directions: sub.directions, hours: sub.hours, phone: sub.phone, phoneDisplay: sub.phoneDisplay, whatsapp: sub.whatsapp },
+        resolvedNicheDisplay,
+        sub.location
+      );
+    } catch (aiErr) {
+      await notifyOwnerFailure('business', urlCheck.uniqueDocId, `AI content generation failed: ${aiErr.message}`);
+      throw new functions.https.HttpsError('internal', `AI content generation failed: ${aiErr.message}`);
+    }
 
     let thumbnail = String(sub.thumbnail || '').trim();
     let thumbnailAlt = String(sub.thumbnailAlt || '').trim();

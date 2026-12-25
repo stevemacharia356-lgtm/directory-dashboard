@@ -286,6 +286,11 @@ async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Dat
   }
   if (normalizedData.thumbnail !== undefined) {
     normalizedData.thumbnailStatus = normalizedData.thumbnail ? 'ready' : (oldListing.thumbnailStatus || '');
+    normalizedData.thumbnailSource = normalizedData.thumbnail
+      ? (/(\/|%2F)owners(\/|%2F)generated-banners(\/|%2F)/i.test(normalizedData.thumbnail)
+          ? 'generated_banner'
+          : 'uploaded')
+      : (oldListing.thumbnailSource || '');
   }
 
   const mergedListing = { ...oldListing, ...normalizedData, lastEditedAt: now.toISOString() };
@@ -402,7 +407,6 @@ function syncBusinessMirrorFields(bizObj) {
   }
   return synced;
 }
-
 // ============================================
 // AI HELPERS (TASK-ROUTED MULTI-PROVIDER MATRIX + LEGACY FALLBACK)
 // ============================================
@@ -721,7 +725,6 @@ exports.generateNicheLayout = functions.runWith({ timeoutSeconds: 120 }).https.o
     return { layout: JSON.parse(jsonMatch[0]) };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
-
 // ============================================
 // 11. ASK DIRECTORY ASSISTANT (RATE-LIMITED, VALIDATED & HARDENED)
 // ============================================
@@ -1107,7 +1110,6 @@ CONVERSATIONAL & FORMATTING RULES:
     return { answer: text.trim() };
   } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
 });
-
 // ============================================
 // 12. ADMIN: GET CLAIMS
 // ============================================
@@ -1366,6 +1368,11 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
         updates.thumbnail = sanitizedNewData.thumbnail;
         updates.heroImage = sanitizedNewData.thumbnail;
         updates.thumbnailStatus = 'ready';
+        if (sanitizedNewData.thumbnail) {
+          updates.thumbnailSource = /(\/|%2F)owners(\/|%2F)generated-banners(\/|%2F)/i.test(sanitizedNewData.thumbnail)
+            ? 'generated_banner'
+            : 'uploaded';
+        }
       }
       if (sanitizedNewData.thumbnailAlt !== undefined) {
         updates.thumbnailAlt = sanitizedNewData.thumbnailAlt;
@@ -1427,9 +1434,19 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
     const draftFields = extractDraftPayload(sanitizedNewData);
     const editCount = (existingDraft.editCount || 0) + 1;
 
+    const lockedThumbSourcePatch = sanitizedNewData.thumbnail
+      ? {
+          thumbnailSource: /(\/|%2F)owners(\/|%2F)generated-banners(\/|%2F)/i.test(sanitizedNewData.thumbnail)
+            ? 'generated_banner'
+            : 'uploaded'
+        }
+      : {};
+
     const updatedLiveListing = {
       ...oldListing,
-      ...(sanitizedNewData.thumbnail !== undefined ? { thumbnail: sanitizedNewData.thumbnail, thumbnailStatus: 'ready' } : {}),
+      ...(sanitizedNewData.thumbnail !== undefined
+        ? { thumbnail: sanitizedNewData.thumbnail, thumbnailStatus: 'ready', ...lockedThumbSourcePatch }
+        : {}),
       ...(sanitizedNewData.thumbnailAlt !== undefined ? { thumbnailAlt: sanitizedNewData.thumbnailAlt } : {}),
       draft: {
         ...existingDraft,
@@ -1475,7 +1492,6 @@ exports.runOwnerUpdatePipeline = functions.runWith({ timeoutSeconds: 300 }).http
         : `Data saved. No AI-triggering fields changed.`
   };
 });
-
 // ============================================
 // 17. OWNER: SUBMIT PAYMENT REQUEST (DIRECTORIES + BUSINESSES)
 // ============================================
@@ -1953,7 +1969,6 @@ exports.adminSetListingStanding = functions.https.onCall(async (data, context) =
 
   return { success: true, actionsLocked: locked };
 });
-
 // ============================================
 // 22. ADMIN: APPROVE OR REJECT DRAFT DIRECTLY
 // ============================================
