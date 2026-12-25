@@ -1,4 +1,4 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V5.3 (PHASE 7 COMPLETE: 45-DAY TRIAL, 20 FREE SMS, HOT LEADS, AUTO GPS & BRANDED BANNERS)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V5.4 (PHASE 7 COMPLETE & ADMIN SMS SETTINGS CHECKBOX SYNCED)
 
 PROJECT OVERVIEW
 Vanilla JS mobile-friendly Admin Dashboard and Firebase Cloud Functions backend for managing Kedirectory directory listings, standalone business pages, self-created business submissions, marketing-worker pages, ownership claims, annual subscriptions, customer bookings/orders, SMS wallets, automated lifecycle/M-Pesa/Admin SMS alerts, Hybrid AI Search & Marketplace Shopkeeper Brain, and Ecosystem Analytics & Page Health. Connects to the same Firebase project (`directory-engine-7a41f`) as the Owner Dashboard (`owners.kedirectory.co.ke`), Worker App (`employee.kedirectory.co.ke`), and the Public Astro SSG Engine (`kedirectory.co.ke`).
@@ -10,9 +10,9 @@ TECH STACK & RUNTIME
 - Image Processing & Branded Banners: `sharp ^0.35.3` (auto-orient + resize + WebP conversion), `@resvg/resvg-js` (SVG rasterizer), `dejavu-fonts-ttf` (`DejaVuSans.ttf` & `DejaVuSans-Bold.ttf` bundled TrueType fonts for Linux Cloud Functions — zero tofu boxes)
 - Databases & Storage: Cloud Firestore (4 Vector Indexes + 5 Composite Indexes), Primary Bucket (`directory-engine-7a41f.firebasestorage.app`), Secondary Image Bucket (`kedirectory-images.firebasestorage.app`)
 
-ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 / MOBILE POLISH V4.8 / ANALYTICS V4.9 / V5.0)
+ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 / MOBILE POLISH V4.8 / ANALYTICS V4.9 / V5.0 / V5.4)
 - **Mobile & Responsive Header (`dashboard.html`, `css/styles.css`):** Two-row sticky header separating `.header-top` (back button, title, `#adminAlertBellBtn` with readable `#f1f5f9`/`#0f172a` contrast, and `.nav-logout-btn`) from `.dashboard-nav` (9 section pills that wrap cleanly on desktop and scroll horizontally with `scroll-snap-type` + `scrollIntoView` active centering on `<= 768px` with zero clipped text). Preserves initial `#hash` tab on page reload (`normalizeAdminTabName`), `.tabs` / `.tab.active` uses `overflow-y: hidden` + `inset` underline to prevent sub-tab vertical scrollbars, and `html, body` uses `overflow-x: clip` to keep sticky headers working without horizontal page wobble.
-- **Header Notification Bell & Live Alerts Drawer (`dashboard.html`):** `#adminAlertBellBtn` + live unread badge `#adminAlertBadge` polling `adminListNotifications({ limit: 50 })` every 60s when visible. Slide-over `#adminAlertsDrawer` displays unread highlights, `SMS Sent` pills, 1-tap tab jump (`openAlertActionTab` normalizes `'wallet' → 'wallets'` and `'overview' → 'directories'`), 1-tap WhatsApp outreach (`openCustomWhatsApp`) when `ownerPhone` is present, external live link (`View ↗`), single/bulk mark-read (`adminMarkNotificationRead`), and an **⚙ SMS Settings** panel (`adminGetAlertSettings` / `adminSaveAlertSettings` — TalkSasa direct Admin SMS ON by default to `+254741986556`, backend `DEFAULT_ADMIN_SMS_EVENTS` now has 11 events including `'hot_lead_milestone'`, zero SMS wallet required).
+- **Header Notification Bell & Live Alerts Drawer (`dashboard.html`):** `#adminAlertBellBtn` + live unread badge `#adminAlertBadge` polling `adminListNotifications({ limit: 50 })` every 60s when visible. Slide-over `#adminAlertsDrawer` displays unread highlights, `SMS Sent` pills, 1-tap tab jump (`openAlertActionTab` normalizes `'wallet' → 'wallets'` and `'overview' → 'directories'`), 1-tap WhatsApp outreach (`openCustomWhatsApp`) when `ownerPhone` is present, external live link (`View ↗`), single/bulk mark-read (`adminMarkNotificationRead`), and an **⚙ SMS Settings** panel (`adminGetAlertSettings` / `adminSaveAlertSettings` — TalkSasa direct Admin SMS ON by default to `+254741986556`, backend `DEFAULT_ADMIN_SMS_EVENTS` and frontend `ADMIN_ALERT_EVENT_LABELS` both have all 11 events including `'hot_lead_milestone'`, zero SMS wallet required).
 1. **Directories (`js/directories.js`, `js/listings.js`)** —
    - **Directory Hub Opportunities Panel:** Calls `adminGetDirectoryOpportunities({ minCount: 3 })` to detect 3+ standalone `niche_location` pages sharing `(nicheSlug, locationSlug)` and offers **`🚀 1-Click Promote Hub`** (`adminPromoteDirectoryOpportunity`) to create a published Directory Hub with 2-in-1 AI content.
    - Create/edit/publish/delete directory pages with **Town → County auto-fill** (`lookupKenyaCounty`, enforcing Hindi = `Lamu County`) saving `county` and `subCounty`, `👷 Worker` and `🚀 Promoted Hub` badges on cards, clean `onSnapshot` listener cleanup (`window._dirUnsub`), and 1-tap WhatsApp buttons on directory listings. Directory slug format: `[nicheSlug, categoryTag?, locationSlug].filter(Boolean).join('-')`.
@@ -177,7 +177,7 @@ RUNTIME CONFIG & SECRETS (`functions.config()` / ENV)
 FOLDER STRUCTURE
 directory-dashboard/
 ├── index.html — Admin login page
-├── dashboard.html — Main dashboard (2-row responsive header, 9 nav tabs + Header Notification Bell + Live Alerts Drawer + SMS Alert Settings + #hash persistence)
+├── dashboard.html — Main dashboard (2-row responsive header, 9 nav tabs + Header Notification Bell + Live Alerts Drawer + SMS Alert Settings [all 11 events incl. `hot_lead_milestone`] + #hash persistence)
 ├── css/styles.css — Responsive dashboard styles (desktop & horizontally scrollable mobile pill nav, overflow-x: clip, clean sub-tabs, and `.an-*` mobile/desktop Analytics & SVG Chart styles)
 ├── js/ — `firebase-config.js`, `auth.js`, `utils.js`, `form-engine.js`, `image-upload.js`, `directories.js`, `listings.js`, `business.js`, `publish.js`, `claims.js`, `payments.js`, `bookings.js`, `wallet.js`, `workers.js`, `analytics.js`
 ├── functions/index.js — 27 Core functions/triggers + 2 Marketplace helpers + wires all modules (`DEFAULT_ANNUAL_PRICE_KES = 2000`, 45-day trial + 20 free welcome SMS on claims, `coordinatesSource: 'exact_pin'`)
@@ -197,7 +197,7 @@ directory-dashboard/
 ├── firestore.rules — Hardened security rules
 ├── firestore.indexes.json — 4 Firestore Vector Indexes (`768` dims, `flat`) on `searchIndex` + 5 Composite Indexes
 ├── storage.rules — Admin-only write Storage rules
-└── DASHBOARD-KNOWLEDGE.md — This file (V5.3)
+└── DASHBOARD-KNOWLEDGE.md — This file (V5.4)
 
 OPERATIONAL NOTES
 - Deploy timeout on flaky/IPv6 networks: run `set NODE_OPTIONS=--dns-result-order=ipv4first` before deploying.
