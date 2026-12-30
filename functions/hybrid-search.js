@@ -299,7 +299,6 @@ function flattenNicheSpecific(nicheSpecific) {
   }
   return items;
 }
-
 module.exports = function createHybridSearchModule({ functions, admin, isListingLocked }) {
   const db = admin.firestore();
   let cachedOverview = null;
@@ -332,11 +331,11 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
   }
 
   const TASK_CHAINS = {
-    query_rewrite: ['groq', 'gemini', 'mistral', 'openai', 'deepseek'],
+    query_rewrite: ['deepseek', 'gemini', 'groq', 'mistral', 'openai'],
     chat_reply: ['deepseek', 'gemini', 'openai', 'mistral', 'groq'],
     content_gen: ['deepseek', 'openai', 'mistral', 'gemini', 'groq'],
-    moderation_typo: ['groq', 'mistral', 'openai', 'gemini', 'deepseek'],
-    vision: ['gemini', 'openai', 'mistral', 'deepseek']
+    moderation_typo: ['deepseek', 'gemini', 'groq', 'mistral', 'openai'],
+    vision: ['deepseek', 'gemini', 'openai', 'mistral']
   };
 
   async function fetchWithTimeout(url, options, timeoutMs = 15000) {
@@ -349,7 +348,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     }
   }
 
-  async function callOpenAICompatible({ endpoint, apiKey, model, prompt, isJson, base64Image, mimeType, temperature = 0.3, timeoutMs = 20000, maxTokens }) {
+  async function callOpenAICompatible({ endpoint, apiKey, model, prompt, isJson, base64Image, mimeType, temperature = 0.3, timeoutMs = 20000, maxTokens, extraBody = null }) {
     const messages = [];
     if (base64Image && mimeType) {
       messages.push({
@@ -367,6 +366,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     const body = { model, messages, temperature };
     if (isJson) body.response_format = { type: 'json_object' };
     if (maxTokens) body.max_tokens = maxTokens;
+    if (extraBody && typeof extraBody === 'object') Object.assign(body, extraBody);
 
     const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
@@ -388,7 +388,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
     return content;
   }
 
-  async function callGeminiProvider({ apiKey, model = 'gemini-3.5-flash', prompt, isJson, base64Image, mimeType, temperature = 0.3, timeoutMs = 20000 }) {
+  async function callGeminiProvider({ apiKey, model = 'gemini-3.5-flash-lite', prompt, isJson, base64Image, mimeType, temperature = 0.3, timeoutMs = 20000 }) {
     const parts = [{ text: prompt }];
     if (base64Image && mimeType) {
       parts.push({ inlineData: { mimeType, data: base64Image } });
@@ -461,6 +461,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       }
       case 'deepseek': {
         const model = process.env.DEEPSEEK_MODEL || 'deepseek-flash';
+        const isFastTask = task === 'query_rewrite' || task === 'moderation_typo';
         return callOpenAICompatible({
           endpoint: 'https://api.deepseek.com/chat/completions',
           apiKey,
@@ -471,11 +472,15 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
           mimeType,
           temperature,
           timeoutMs,
-          maxTokens
+          maxTokens,
+          extraBody: isFastTask ? { reasoning_effort: 'low' } : null
         });
       }
       case 'gemini': {
-        const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+        const isFastTask = task === 'query_rewrite' || task === 'moderation_typo' || task === 'chat_reply';
+        const model = isFastTask
+          ? (process.env.GEMINI_FAST_MODEL || 'gemini-3.5-flash-lite')
+          : (process.env.GEMINI_MODEL || 'gemini-3.8-flash');
         return callGeminiProvider({
           apiKey,
           model,
@@ -1153,8 +1158,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       businessesIndexed
     };
   }
-
-  // =========================================================================
+// =========================================================================
   // 4. CONVERSATION-AWARE QUERY REWRITER + ZERO-READ INTENT GATE
   // =========================================================================
   function localFallbackRewrite(question, history, overview) {
@@ -1341,7 +1345,7 @@ Return ONLY valid JSON:
       const rawJson = await callTaskAI('query_rewrite', prompt, {
         isJson: true,
         temperature: 0.1,
-        timeoutMs: 2800,
+        timeoutMs: 4200,
         maxTokens: 260
       });
       const match = rawJson.match(/\{[\s\S]*\}/);
@@ -1752,7 +1756,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
           }
 
           if (productTokens.length > 0 && matchHits === 0) {
-            // Check shop niche match if item name didn't overlap directly
             const shopTokens = new Set(Array.isArray(d.searchTokens) ? d.searchTokens : []);
             const shopHit = productTokens.some(pt => shopTokens.has(pt));
             if (!shopHit) continue;
@@ -1791,7 +1794,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
         }
       }
 
-      // Directory / Non-catalog verified business fallback
       const shopTokens = new Set(Array.isArray(d.searchTokens) ? d.searchTokens : []);
       const shopOverlap = productTokens.filter(pt => shopTokens.has(pt)).length;
       if (shopOverlap > 0 || (rewritten.niche && d.nicheSlug === rewritten.niche)) {
@@ -1807,7 +1809,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     itemMatches.sort((a, b) => b.score - a.score || (a.item.priceKES || 999999) - (b.item.priceKES || 999999));
     fallbackShops.sort((a, b) => b.score - a.score);
 
-    // Assign clear human buyer labels to top 3 item picks
     const topPicks = itemMatches.slice(0, 3);
     if (topPicks.length >= 2) {
       const priced = topPicks.filter(p => p.item.priceKES > 0).sort((a, b) => a.item.priceKES - b.item.priceKES);
@@ -1842,7 +1843,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     const cleanBuyerTown = slugify(buyerTown || '');
     const isNearMeAsk = /\b(near me|nearby|closest|around me|around here|karibu nami|hapa karibu)\b/i.test(question);
 
-    // Resolve location across current message, recent chat turns, and buyerTown filter
     const rewritten = await rewriteUserQuery(question, history, overview);
     let activeLoc = rewritten.location;
     if (!activeLoc && cleanBuyerTown) {
@@ -1856,7 +1856,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     rewritten.wantsPayOnDelivery = wantsPayOnDelivery;
     if (activeLoc) rewritten.location = activeLoc;
 
-    // Pure greeting
     if (rewritten.intentType === 'greeting_or_vague' && !cleanBuyerTown) {
       const sampleTowns = (overview.locations || []).slice(0, 4).map(l => l.name).join(', ');
       return {
@@ -1864,7 +1863,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
       };
     }
 
-    // "Near me" without any known town yet -> warm natural ask
     if (isNearMeAsk && !activeLoc) {
       const sampleTowns = (overview.locations || []).slice(0, 5).map(l => l.name).join(', ');
       return {
@@ -1872,7 +1870,6 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
       };
     }
 
-    // Retrieve candidates from searchIndex (including active Marketplace stores + town fallback)
     const [vectorRes, keywordRes, storeSnap] = await Promise.allSettled([
       runVectorArm(rewritten),
       runKeywordArm(rewritten),

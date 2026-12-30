@@ -1,4 +1,4 @@
-// Admin Notifications (Dashboard + SMS), Owner Notifications, Welcome SMS Gift, Daily Lifecycle SMS, M-Pesa Auto-Matcher & Directory Opportunity Detector
+// Admin Notifications (Dashboard + SMS), Owner Notifications, Welcome SMS Gift, Daily Lifecycle SMS, M-Pesa Auto-Matcher, Directory Opportunity Detector & Daily Firestore Backups
 const crypto = require('crypto');
 
 const DEFAULT_ADMIN_PHONE = '+254741986556';
@@ -6,6 +6,7 @@ const DEFAULT_SMS_PRICE_KES = 1.00;
 const WELCOME_SMS_COUNT = 20;
 const DEFAULT_ANNUAL_PRICE_KES = 2000;
 const STALE_BOOKING_DAYS = 14;
+const DEFAULT_BACKUP_BUCKET = process.env.FIRESTORE_BACKUP_BUCKET || 'gs://directory-engine-7a41f-firestore-backup';
 
 const DEFAULT_ADMIN_SMS_EVENTS = [
   'new_claim',
@@ -698,148 +699,240 @@ module.exports = function createLifecycleModule({
     .pubsub.schedule('0 9 * * *')
     .timeZone('Africa/Nairobi')
     .onRun(async () => {
-      const now = new Date();
-      const nowMs = now.getTime();
-      const nowIso = now.toISOString();
-      const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
-      const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-      const STALE_MS = STALE_BOOKING_DAYS * 24 * 60 * 60 * 1000;
+      try {
+        const now = new Date();
+        const nowMs = now.getTime();
+        const nowIso = now.toISOString();
+        const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+        const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+        const STALE_MS = STALE_BOOKING_DAYS * 24 * 60 * 60 * 1000;
 
-      const [dirsSnap, bizSnap, pendingBookingsSnap] = await Promise.all([
-        db.collection('directories').get(),
-        db.collection('businesses').get(),
-        db.collection('bookings').where('status', '==', 'pending').get()
-      ]);
+        const [dirsSnap, bizSnap, pendingBookingsSnap] = await Promise.all([
+          db.collection('directories').get(),
+          db.collection('businesses').get(),
+          db.collection('bookings').where('status', '==', 'pending').get()
+        ]);
 
-      let noticesSent = 0;
+        let noticesSent = 0;
 
-      async function evaluateEntity(item, meta) {
-        if (!item || item.verified !== true || !item.ownerUid) return false;
-        let mutated = false;
-        const lockedNow = isListingLocked(item, now);
-        const name = String(item.name || 'your business').slice(0, 40);
-        const priceKES = Number(item.annualPriceKES) > 0 ? Number(item.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES;
+        async function evaluateEntity(item, meta) {
+          if (!item || item.verified !== true || !item.ownerUid) return false;
+          let mutated = false;
+          const lockedNow = isListingLocked(item, now);
+          const name = String(item.name || 'your business').slice(0, 40);
+          const priceKES = Number(item.annualPriceKES) > 0 ? Number(item.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES;
 
-        // 1. Free Trial Day 42 (within 3 days of 45-day trial expiry)
-        if (item.actionsLocked === null && item.trialEndsAt && !item.trial3dNoticeSent && !lockedNow) {
-          const endMs = new Date(item.trialEndsAt).getTime();
-          if (Number.isFinite(endMs) && (endMs - nowMs) > 0 && (endMs - nowMs) <= THREE_DAYS_MS) {
+          if (item.actionsLocked === null && item.trialEndsAt && !item.trial3dNoticeSent && !lockedNow) {
+            const endMs = new Date(item.trialEndsAt).getTime();
+            if (Number.isFinite(endMs) && (endMs - nowMs) > 0 && (endMs - nowMs) <= THREE_DAYS_MS) {
+              await createOwnerNotification({
+                ownerUid: item.ownerUid,
+                type: 'trial_expiring',
+                targetType: meta.targetType,
+                targetId: meta.targetId,
+                message: `Your 45-day free trial for "${name}" ends in under 3 days. Renew (KES ${priceKES}) via M-Pesa 0741 986 556 to keep Call, WhatsApp & Marketplace orders active.`
+              });
+              if (item.phone) {
+                await sendPlatformSms(functions, item.phone, `KEDIRECT: Free trial for ${toGsm7(name)} ends in 3 days. Pay KES ${priceKES} via M-Pesa 0741986556 & submit at owners.kedirectory.co.ke`).catch(() => {});
+              }
+              item.trial3dNoticeSent = true;
+              mutated = true;
+              noticesSent += 1;
+            }
+          }
+
+          if (item.actionsLocked === false && item.actionsUnlockedUntil && !item.renewal7dNoticeSent && !lockedNow) {
+            const endMs = new Date(item.actionsUnlockedUntil).getTime();
+            if (Number.isFinite(endMs) && (endMs - nowMs) > 0 && (endMs - nowMs) <= SEVEN_DAYS_MS) {
+              await createOwnerNotification({
+                ownerUid: item.ownerUid,
+                type: 'renewal_upcoming',
+                targetType: meta.targetType,
+                targetId: meta.targetId,
+                message: `Your annual plan for "${name}" renews within 7 days (KES ${priceKES}). Renew at owners.kedirectory.co.ke to avoid interruption.`
+              });
+              if (item.phone) {
+                await sendPlatformSms(functions, item.phone, `KEDIRECT: Annual plan for ${toGsm7(name)} expires in 7 days. Renew KES ${priceKES} via M-Pesa 0741986556 at owners.kedirectory.co.ke`).catch(() => {});
+              }
+              item.renewal7dNoticeSent = true;
+              mutated = true;
+              noticesSent += 1;
+            }
+          }
+
+          if (lockedNow && !item.expiredNoticeSent) {
             await createOwnerNotification({
               ownerUid: item.ownerUid,
-              type: 'trial_expiring',
+              type: 'subscription_expired',
               targetType: meta.targetType,
               targetId: meta.targetId,
-              message: `Your 45-day free trial for "${name}" ends in under 3 days. Renew (KES ${priceKES}) via M-Pesa 0741 986 556 to keep Call, WhatsApp & Marketplace orders active.`
+              message: `Action buttons on "${name}" are paused because the trial/annual plan ended. Renew anytime at owners.kedirectory.co.ke.`
             });
-            if (item.phone) {
-              await sendPlatformSms(functions, item.phone, `KEDIRECT: Free trial for ${toGsm7(name)} ends in 3 days. Pay KES ${priceKES} via M-Pesa 0741986556 & submit at owners.kedirectory.co.ke`).catch(() => {});
+            if (item.createdByWorkerUid) {
+              await createWorkerNotification({
+                workerUid: item.createdByWorkerUid,
+                type: 'renewal_due',
+                targetType: meta.targetType,
+                directoryId: meta.directoryId,
+                targetId: meta.targetId,
+                targetName: name,
+                message: `"${name}" trial/plan just ended — great time to follow up with the owner for renewal.`
+              });
             }
-            item.trial3dNoticeSent = true;
+            item.expiredNoticeSent = true;
             mutated = true;
             noticesSent += 1;
           }
+
+          return mutated;
         }
 
-        // 2. Annual Renewal (-7 days)
-        if (item.actionsLocked === false && item.actionsUnlockedUntil && !item.renewal7dNoticeSent && !lockedNow) {
-          const endMs = new Date(item.actionsUnlockedUntil).getTime();
-          if (Number.isFinite(endMs) && (endMs - nowMs) > 0 && (endMs - nowMs) <= SEVEN_DAYS_MS) {
-            await createOwnerNotification({
-              ownerUid: item.ownerUid,
-              type: 'renewal_upcoming',
-              targetType: meta.targetType,
-              targetId: meta.targetId,
-              message: `Your annual plan for "${name}" renews within 7 days (KES ${priceKES}). Renew at owners.kedirectory.co.ke to avoid interruption.`
-            });
-            if (item.phone) {
-              await sendPlatformSms(functions, item.phone, `KEDIRECT: Annual plan for ${toGsm7(name)} expires in 7 days. Renew KES ${priceKES} via M-Pesa 0741986556 at owners.kedirectory.co.ke`).catch(() => {});
+        for (const doc of dirsSnap.docs) {
+          const d = doc.data();
+          const listings = Array.isArray(d.listings) ? [...d.listings] : [];
+          let dirChanged = false;
+          for (let i = 0; i < listings.length; i++) {
+            const l = { ...listings[i] };
+            if (await evaluateEntity(l, { targetType: 'listing', directoryId: doc.id, targetId: l.id || l.slug })) {
+              listings[i] = l;
+              dirChanged = true;
             }
-            item.renewal7dNoticeSent = true;
-            mutated = true;
-            noticesSent += 1;
+          }
+          if (dirChanged) await doc.ref.update({ listings });
+        }
+
+        for (const doc of bizSnap.docs) {
+          const b = { ...doc.data() };
+          if (await evaluateEntity(b, { targetType: 'business', directoryId: '__business__', targetId: doc.id })) {
+            await doc.ref.update({ trial3dNoticeSent: Boolean(b.trial3dNoticeSent), renewal7dNoticeSent: Boolean(b.renewal7dNoticeSent), expiredNoticeSent: Boolean(b.expiredNoticeSent) });
           }
         }
 
-        // 3. Newly Locked / Expired -> notify owner & recruiting worker
-        if (lockedNow && !item.expiredNoticeSent) {
-          await createOwnerNotification({
-            ownerUid: item.ownerUid,
-            type: 'subscription_expired',
-            targetType: meta.targetType,
-            targetId: meta.targetId,
-            message: `Action buttons on "${name}" are paused because the trial/annual plan ended. Renew anytime at owners.kedirectory.co.ke.`
-          });
-          if (item.createdByWorkerUid) {
-            await createWorkerNotification({
-              workerUid: item.createdByWorkerUid,
-              type: 'renewal_due',
-              targetType: meta.targetType,
-              directoryId: meta.directoryId,
-              targetId: meta.targetId,
-              targetName: name,
-              message: `"${name}" trial/plan just ended — great time to follow up with the owner for renewal.`
+        const staleBatch = db.batch();
+        let staleCount = 0;
+        pendingBookingsSnap.forEach(doc => {
+          const b = doc.data();
+          const createdMs = new Date(b.createdAt || 0).getTime();
+          if (Number.isFinite(createdMs) && (nowMs - createdMs) > STALE_MS) {
+            staleBatch.update(doc.ref, { status: 'expired', expiredReason: 'Automatically closed after 14 days without confirmation', updatedAt: nowIso });
+            staleCount += 1;
+          }
+        });
+        if (staleCount > 0 && staleCount <= 450) await staleBatch.commit();
+
+        const opps = await scanDirectoryOpportunities(3);
+        for (const opp of opps.slice(0, 5)) {
+          const markerRef = db.collection('adminConfig').doc(`opp_${opp.key}`);
+          const markerSnap = await markerRef.get();
+          if (!markerSnap.exists) {
+            await markerRef.set({ detectedAt: nowIso, count: opp.count });
+            await createAdminNotification({
+              type: 'directory_opportunity',
+              title: `Directory Opportunity: ${opp.nicheDisplay} in ${opp.locationDisplay}`,
+              message: `${opp.count} standalone pages exist for ${opp.nicheDisplay} in ${opp.locationDisplay}. Promote to a Directory Hub in 1 click!`,
+              actionTab: 'directories',
+              meta: { nicheSlug: opp.nicheSlug, locationSlug: opp.locationSlug, count: opp.count }
             });
           }
-          item.expiredNoticeSent = true;
-          mutated = true;
-          noticesSent += 1;
         }
 
-        return mutated;
+        console.log(`[DailyLifecycle] notices=${noticesSent}, staleBookingsClosed=${staleCount}, opportunities=${opps.length}`);
+        return null;
+      } catch (err) {
+        console.error('[DailyLifecycle] failed:', err);
+        await createAdminNotification({
+          type: 'creation_failed',
+          title: 'Daily Lifecycle Check Error',
+          message: String(err.message || 'Scheduled lifecycle check encountered an error.').slice(0, 300),
+          actionTab: 'directories'
+        }).catch(() => {});
+        throw err;
       }
-
-      for (const doc of dirsSnap.docs) {
-        const d = doc.data();
-        const listings = Array.isArray(d.listings) ? [...d.listings] : [];
-        let dirChanged = false;
-        for (let i = 0; i < listings.length; i++) {
-          const l = { ...listings[i] };
-          if (await evaluateEntity(l, { targetType: 'listing', directoryId: doc.id, targetId: l.id || l.slug })) {
-            listings[i] = l;
-            dirChanged = true;
-          }
-        }
-        if (dirChanged) await doc.ref.update({ listings });
-      }
-
-      for (const doc of bizSnap.docs) {
-        const b = { ...doc.data() };
-        if (await evaluateEntity(b, { targetType: 'business', directoryId: '__business__', targetId: doc.id })) {
-          await doc.ref.update({ trial3dNoticeSent: Boolean(b.trial3dNoticeSent), renewal7dNoticeSent: Boolean(b.renewal7dNoticeSent), expiredNoticeSent: Boolean(b.expiredNoticeSent) });
-        }
-      }
-
-      const staleBatch = db.batch();
-      let staleCount = 0;
-      pendingBookingsSnap.forEach(doc => {
-        const b = doc.data();
-        const createdMs = new Date(b.createdAt || 0).getTime();
-        if (Number.isFinite(createdMs) && (nowMs - createdMs) > STALE_MS) {
-          staleBatch.update(doc.ref, { status: 'expired', expiredReason: 'Automatically closed after 14 days without confirmation', updatedAt: nowIso });
-          staleCount += 1;
-        }
-      });
-      if (staleCount > 0 && staleCount <= 450) await staleBatch.commit();
-
-      const opps = await scanDirectoryOpportunities(3);
-      for (const opp of opps.slice(0, 5)) {
-        const markerRef = db.collection('adminConfig').doc(`opp_${opp.key}`);
-        const markerSnap = await markerRef.get();
-        if (!markerSnap.exists) {
-          await markerRef.set({ detectedAt: nowIso, count: opp.count });
-          await createAdminNotification({
-            type: 'directory_opportunity',
-            title: `Directory Opportunity: ${opp.nicheDisplay} in ${opp.locationDisplay}`,
-            message: `${opp.count} standalone pages exist for ${opp.nicheDisplay} in ${opp.locationDisplay}. Promote to a Directory Hub in 1 click!`,
-            actionTab: 'directories',
-            meta: { nicheSlug: opp.nicheSlug, locationSlug: opp.locationSlug, count: opp.count }
-          });
-        }
-      }
-
-      console.log(`[DailyLifecycle] notices=${noticesSent}, staleBookingsClosed=${staleCount}, opportunities=${opps.length}`);
-      return null;
     });
+
+  // =========================================================================
+  // 7. AUTOMATED DAILY FIRESTORE BACKUPS & ERROR ALERTS
+  // =========================================================================
+  async function executeFirestoreBackup(triggeredBy = 'scheduled_daily') {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dateKey = nowIso.slice(0, 10);
+    const projectId = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || admin.app().options?.projectId || 'directory-engine-7a41f';
+    const bucketBase = String(DEFAULT_BACKUP_BUCKET || '').replace(/\/+$/, '');
+    const outputUriPrefix = `${bucketBase}/daily/${dateKey}`;
+
+    try {
+      const cred = (admin.app().options && admin.app().options.credential) || admin.credential.applicationDefault();
+      const tokenObj = await cred.getAccessToken();
+      if (!tokenObj || !tokenObj.access_token) {
+        throw new Error('Could not obtain GCP access token for Firestore backup.');
+      }
+
+      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default):exportDocuments`;
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${tokenObj.access_token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ outputUriPrefix })
+      });
+
+      const rawText = await resp.text();
+      let parsed = {};
+      try { parsed = JSON.parse(rawText); } catch (e) {}
+
+      if (!resp.ok) {
+        const msg = parsed?.error?.message || rawText.slice(0, 240) || `HTTP ${resp.status}`;
+        throw new Error(`Firestore export HTTP ${resp.status}: ${msg}`);
+      }
+
+      await db.collection('system').doc('backup_status').set({
+        lastBackupAt: nowIso,
+        lastBackupPath: outputUriPrefix,
+        operationName: parsed.name || '',
+        lastStatus: 'started',
+        triggeredBy,
+        lastError: null
+      }, { merge: true });
+
+      return { success: true, outputUriPrefix, operationName: parsed.name || '' };
+    } catch (err) {
+      await db.collection('system').doc('backup_status').set({
+        lastAttemptAt: nowIso,
+        lastBackupPath: outputUriPrefix,
+        lastStatus: 'failed',
+        triggeredBy,
+        lastError: String(err.message || err).slice(0, 300)
+      }, { merge: true }).catch(() => {});
+
+      await createAdminNotification({
+        type: 'creation_failed',
+        title: 'Firestore Backup Failed',
+        message: String(err.message || 'Scheduled Firestore export failed.').slice(0, 300),
+        actionTab: 'directories'
+      }).catch(() => {});
+
+      throw err;
+    }
+  }
+
+  const runDailyFirestoreBackup = functions
+    .runWith({ timeoutSeconds: 180 })
+    .pubsub.schedule('0 2 * * *')
+    .timeZone('Africa/Nairobi')
+    .onRun(async () => {
+      return await executeFirestoreBackup('scheduled_daily');
+    });
+
+  const adminRunBackupNow = functions.runWith({ timeoutSeconds: 180 }).https.onCall(async (data, context) => {
+    if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+    try {
+      return await executeFirestoreBackup(`manual:${context.auth.uid}`);
+    } catch (err) {
+      throw new functions.https.HttpsError('internal', err.message || 'Firestore backup failed.');
+    }
+  });
 
   return {
     helpers: {
@@ -864,7 +957,9 @@ module.exports = function createLifecycleModule({
       adminPromoteDirectoryOpportunity,
       reconcileMpesaMessages,
       textbeeMpesaWebhook,
-      runDailyLifecycleChecks
+      runDailyLifecycleChecks,
+      runDailyFirestoreBackup,
+      adminRunBackupNow
     }
   };
 };

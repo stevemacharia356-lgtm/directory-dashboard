@@ -7,6 +7,11 @@ const { Resvg } = require('@resvg/resvg-js');
 
 const BANNER_WIDTH = 1400;
 const BANNER_HEIGHT = 788;
+const LEFT_MARGIN = 108;
+const EMBLEM_X = 1122;
+const EMBLEM_SIZE = 170;
+const TITLE_SAFE_GUTTER = 84;
+const MAX_TITLE_PIXEL_WIDTH = EMBLEM_X - LEFT_MARGIN - TITLE_SAFE_GUTTER; // 930px hard limit
 
 const PALETTES = [
   { bg1: '#0f172a', bg2: '#004e92', accent: '#ea580c', pillBg: '#1e3a8a', pillBorder: '#60a5fa', glow: '#38bdf8' },
@@ -31,13 +36,24 @@ function getBundledFontFiles() {
       const resolved = require.resolve(modPath);
       if (resolved && fs.existsSync(resolved)) files.push(resolved);
     } catch (e) {
-      // Fallback relative lookup inside node_modules
       const rel = path.join(__dirname, 'node_modules', modPath);
       if (fs.existsSync(rel)) files.push(rel);
     }
   }
   cachedFontFiles = files;
   return files;
+}
+
+function cleanDisplayText(str, maxLen = 100) {
+  return String(str || '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '')
+    .trim()
+    .slice(0, maxLen)
+    .replace(/[\s.,;:!?-]+$/g, '')
+    .trim();
 }
 
 function escapeXml(str) {
@@ -62,33 +78,78 @@ function pickPalette(seedStr) {
   return PALETTES[Math.abs(hash) % PALETTES.length];
 }
 
-function wrapTextLines(text, maxCharsPerLine = 22, maxLines = 3) {
-  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!cleaned) return ['Local Business'];
+function estimateTextWidthPx(text, fontSize, letterSpacing = 0) {
+  const str = String(text || '');
+  if (!str) return 0;
+  let width = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    let factor = 0.62;
+    if (/[MWGOQDHNURBKC@&]/.test(ch)) factor = 0.78;
+    else if (/[A-Z0-9mw]/.test(ch)) factor = 0.70;
+    else if (/[ilIjtfr1.,:;!'\-\s]/.test(ch)) factor = 0.36;
+    width += fontSize * factor;
+    if (i < str.length - 1 && letterSpacing > 0) width += letterSpacing;
+  }
+  return width;
+}
+
+function wrapLinesToMaxWidth(text, fontSize, maxWidthPx, maxLines = 3) {
+  const cleaned = cleanDisplayText(text, 120) || 'Local Business';
   const words = cleaned.split(' ');
   const lines = [];
   let current = '';
 
-  for (const word of words) {
-    if (!current) {
-      current = word.length > maxCharsPerLine ? word.slice(0, maxCharsPerLine - 1) + '…' : word;
+  const fitWord = (w) => {
+    if (estimateTextWidthPx(w, fontSize) <= maxWidthPx) return w;
+    let cut = w;
+    while (cut.length > 3 && estimateTextWidthPx(cut + '…', fontSize) > maxWidthPx) {
+      cut = cut.slice(0, -1);
+    }
+    return cut + '…';
+  };
+
+  for (let idx = 0; idx < words.length; idx++) {
+    const word = words[idx];
+    const candidate = current ? `${current} ${word}` : word;
+    if (estimateTextWidthPx(candidate, fontSize) <= maxWidthPx) {
+      current = candidate;
       continue;
     }
-    if ((current.length + 1 + word.length) <= maxCharsPerLine) {
-      current += ' ' + word;
+
+    if (!current) {
+      lines.push(fitWord(word));
     } else {
       lines.push(current);
-      if (lines.length >= maxLines) {
-        lines[maxLines - 1] = lines[maxLines - 1].replace(/[.,;:!?…]*$/, '') + '…';
-        return lines;
+      current = word;
+      if (estimateTextWidthPx(current, fontSize) > maxWidthPx) {
+        current = fitWord(current);
       }
-      current = word.length > maxCharsPerLine ? word.slice(0, maxCharsPerLine - 1) + '…' : word;
+    }
+
+    if (lines.length >= maxLines) {
+      const last = lines[maxLines - 1].replace(/[.,;:!?…\s]+$/g, '');
+      lines[maxLines - 1] = fitWord(last + '…');
+      return { lines, truncated: true };
     }
   }
+
   if (current && lines.length < maxLines) {
     lines.push(current);
   }
-  return lines;
+  return { lines, truncated: false };
+}
+
+function fitTitleLayout(cleanName) {
+  const sizes = [72, 62, 54, 48];
+  for (const size of sizes) {
+    const res = wrapLinesToMaxWidth(cleanName, size, MAX_TITLE_PIXEL_WIDTH, 3);
+    if (!res.truncated) {
+      return { fontSize: size, lines: res.lines };
+    }
+  }
+  const fallback = wrapLinesToMaxWidth(cleanName, 48, MAX_TITLE_PIXEL_WIDTH, 3);
+  return { fontSize: 48, lines: fallback.lines };
 }
 
 function getInitials(name) {
@@ -103,27 +164,40 @@ function getInitials(name) {
 }
 
 function buildBrandedBannerSvg({ businessName, nicheDisplay, locationDisplay, county }) {
-  const cleanName = String(businessName || 'Local Business').trim().slice(0, 100);
-  const cleanNiche = String(nicheDisplay || 'Local Business').trim().slice(0, 48).toUpperCase();
-  const cleanLoc = String(locationDisplay || 'Kenya').trim().slice(0, 48);
-  const cleanCounty = String(county || '').trim().slice(0, 40);
+  const cleanName = cleanDisplayText(businessName, 100) || 'Local Business';
+  let cleanNiche = (cleanDisplayText(nicheDisplay, 56) || 'Local Business').toUpperCase();
+  const cleanLoc = cleanDisplayText(locationDisplay, 48) || 'Kenya';
+  const cleanCounty = cleanDisplayText(county, 40);
+
   const locLine = cleanCounty && !cleanLoc.toLowerCase().includes(cleanCounty.replace(/ county$/i, '').toLowerCase())
     ? `${cleanLoc}, ${cleanCounty}`
     : `${cleanLoc}, Kenya`;
 
   const pal = pickPalette(`${cleanNiche}|${cleanName}`);
-  const lines = wrapTextLines(cleanName, cleanName.length > 34 ? 26 : 21, 3);
-  const titleFontSize = lines.length >= 3 ? 62 : (cleanName.length > 26 ? 68 : 78);
+  const { fontSize: titleFontSize, lines } = fitTitleLayout(cleanName);
   const lineHeight = Math.round(titleFontSize * 1.18);
   const startY = lines.length === 1 ? 375 : (lines.length === 2 ? 335 : 295);
 
   const titleSvg = lines.map((ln, idx) =>
-    `<text x="108" y="${startY + idx * lineHeight}" font-family="DejaVu Sans" font-size="${titleFontSize}" font-weight="700" fill="#ffffff">${escapeXml(ln)}</text>`
+    `<text x="${LEFT_MARGIN}" y="${startY + idx * lineHeight}" font-family="DejaVu Sans" font-size="${titleFontSize}" font-weight="700" fill="#ffffff">${escapeXml(ln)}</text>`
   ).join('\n  ');
 
-  const locY = startY + lines.length * lineHeight + 28;
-  const pillWidth = Math.min(760, Math.max(220, cleanNiche.length * 16 + 76));
+  const locY = startY + lines.length * lineHeight + 30;
+
+  const pillFontSize = cleanNiche.length > 34 ? 19 : 22;
+  const maxPillTextWidth = 840;
+  if (estimateTextWidthPx(cleanNiche, pillFontSize, 1.4) > maxPillTextWidth) {
+    while (cleanNiche.length > 8 && estimateTextWidthPx(cleanNiche + '…', pillFontSize, 1.4) > maxPillTextWidth) {
+      cleanNiche = cleanNiche.slice(0, -1).trim();
+    }
+    cleanNiche = cleanNiche.replace(/[.,;:!?-]+$/g, '') + '…';
+  }
+  const pillTextWidth = estimateTextWidthPx(cleanNiche, pillFontSize, 1.4);
+  const pillWidth = Math.min(930, Math.max(220, Math.ceil(pillTextWidth) + 84));
+  const pillTextY = pillFontSize <= 19 ? 131 : 132;
+
   const initials = escapeXml(getInitials(cleanName));
+  const emblemCenterX = EMBLEM_X + Math.round(EMBLEM_SIZE / 2);
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${BANNER_WIDTH}" height="${BANNER_HEIGHT}" viewBox="0 0 ${BANNER_WIDTH} ${BANNER_HEIGHT}">
   <defs>
@@ -139,25 +213,25 @@ function buildBrandedBannerSvg({ businessName, nicheDisplay, locationDisplay, co
   <circle cx="1230" cy="180" r="300" fill="${pal.glow}" fill-opacity="0.11" />
   <circle cx="1320" cy="690" r="220" fill="${pal.accent}" fill-opacity="0.13" />
   <rect x="0" y="0" width="18" height="${BANNER_HEIGHT}" fill="${pal.accent}" />
-  <rect x="108" y="690" width="1184" height="2" fill="#ffffff" fill-opacity="0.16" />
+  <rect x="${LEFT_MARGIN}" y="690" width="1184" height="2" fill="#ffffff" fill-opacity="0.16" />
 
   <!-- Top-left Niche Pill -->
-  <rect x="108" y="96" width="${pillWidth}" height="56" rx="28" fill="${pal.pillBg}" fill-opacity="0.88" stroke="${pal.pillBorder}" stroke-width="2" />
-  <text x="146" y="133" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f8fafc" letter-spacing="1.5">${escapeXml(cleanNiche)}</text>
+  <rect x="${LEFT_MARGIN}" y="96" width="${pillWidth}" height="56" rx="28" fill="${pal.pillBg}" fill-opacity="0.88" stroke="${pal.pillBorder}" stroke-width="2" />
+  <text x="${LEFT_MARGIN + 40}" y="${pillTextY}" font-family="DejaVu Sans" font-size="${pillFontSize}" font-weight="700" fill="#f8fafc" letter-spacing="1.4">${escapeXml(cleanNiche)}</text>
 
   <!-- Right Initials Emblem -->
-  <rect x="1102" y="218" width="190" height="190" rx="34" fill="#ffffff" fill-opacity="0.10" stroke="#ffffff" stroke-opacity="0.24" stroke-width="2" />
-  <text x="1197" y="340" text-anchor="middle" font-family="DejaVu Sans" font-size="74" font-weight="700" fill="#ffffff" fill-opacity="0.92">${initials}</text>
+  <rect x="${EMBLEM_X}" y="218" width="${EMBLEM_SIZE}" height="${EMBLEM_SIZE}" rx="32" fill="#ffffff" fill-opacity="0.10" stroke="#ffffff" stroke-opacity="0.24" stroke-width="2" />
+  <text x="${emblemCenterX}" y="328" text-anchor="middle" font-family="DejaVu Sans" font-size="68" font-weight="700" fill="#ffffff" fill-opacity="0.92">${initials}</text>
 
   <!-- Main Business Name -->
   ${titleSvg}
 
   <!-- Location Row -->
   <circle cx="122" cy="${locY - 9}" r="9" fill="${pal.accent}" />
-  <text x="148" y="${locY}" font-family="DejaVu Sans" font-size="34" font-weight="400" fill="#e2e8f0">${escapeXml(locLine)}</text>
+  <text x="148" y="${locY}" font-family="DejaVu Sans" font-size="33" font-weight="400" fill="#e2e8f0">${escapeXml(locLine)}</text>
 
   <!-- Bottom Brand Strip -->
-  <rect x="108" y="712" width="54" height="40" rx="8" fill="#0066cc" />
+  <rect x="${LEFT_MARGIN}" y="712" width="54" height="40" rx="8" fill="#0066cc" />
   <text x="135" y="741" text-anchor="middle" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffffff">KE</text>
   <text x="178" y="741" font-family="DejaVu Sans" font-size="25" font-weight="700" fill="#f1f5f9">kedirectory.co.ke</text>
   <text x="1292" y="741" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#cbd5e1">Kenya Business Directory &amp; Marketplace</text>
@@ -231,7 +305,10 @@ async function generateAndUploadBrandedBanner({
   }
 
   const publicUrl = `https://storage.googleapis.com/${imagesBucket}/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
-  const altText = `${String(businessName || 'Business').trim()} — ${String(nicheDisplay || 'Local Business').trim()} in ${String(locationDisplay || 'Kenya').trim()}`.slice(0, 140);
+  const cleanBizName = cleanDisplayText(businessName, 80) || 'Business';
+  const cleanNiche = cleanDisplayText(nicheDisplay, 50) || 'Local Business';
+  const cleanLoc = cleanDisplayText(locationDisplay, 50) || 'Kenya';
+  const altText = `${cleanBizName} — ${cleanNiche} in ${cleanLoc}`.slice(0, 140);
 
   return {
     url: publicUrl,

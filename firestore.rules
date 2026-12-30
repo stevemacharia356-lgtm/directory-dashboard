@@ -224,5 +224,13 @@ service cloud.firestore {
     match /analyticsDaily/{docId} {
       allow read, write: if false;
     }
+
+    // =========================================================================
+    // KENYA TOWN GPS COORDINATE CACHE (SERVER-ONLY VIA ADMIN SDK)
+    // =========================================================================
+
+    match /townCoords/{cacheKey} {
+      allow read, write: if false;
+    }
   }
 }

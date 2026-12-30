@@ -269,6 +269,7 @@ RULES:
     return trimmed;
   }
 }
+
 async function applyOwnerUpdateAndAI(oldListing, newData, dirData, now = new Date()) {
   let aiUpdateCount = oldListing.aiUpdateCount || 0;
   let aiUpdateResetAt = oldListing.aiUpdateResetAt ? new Date(oldListing.aiUpdateResetAt) : null;
@@ -411,7 +412,8 @@ function syncBusinessMirrorFields(bizObj) {
 // AI HELPERS (TASK-ROUTED MULTI-PROVIDER MATRIX + LEGACY FALLBACK)
 // ============================================
 async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType = null) {
-  const deepseekKey = process.env.DEEPSEEK_API_KEY || functions.config().deepseek?.key;
+  const cfg = typeof functions.config === 'function' ? (functions.config() || {}) : {};
+  const deepseekKey = process.env.DEEPSEEK_API_KEY || cfg.deepseek?.key;
   if (!deepseekKey) throw new Error('DeepSeek API key not configured.');
 
   let messages = [];
@@ -421,7 +423,8 @@ async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType
     messages = [{ role: "system", content: "You are a helpful assistant." }, { role: "user", content: prompt }];
   }
 
-  const body = { model: "deepseek-flash", messages: messages, temperature: 0.3 };
+  const model = process.env.DEEPSEEK_MODEL || 'deepseek-flash';
+  const body = { model, messages: messages, temperature: 0.3 };
   if (isJson) body.response_format = { type: "json_object" };
 
   const response = await fetch('https://api.deepseek.com/chat/completions', {
@@ -440,11 +443,15 @@ async function callDeepSeek(prompt, isJson = false, base64Image = null, mimeType
 }
 
 async function callGemini(prompt, isJson = false, base64Image = null, mimeType = null) {
-  const apiKey = process.env.GEMINI_API_KEY || functions.config().gemini?.key;
+  const cfg = typeof functions.config === 'function' ? (functions.config() || {}) : {};
+  const apiKey = process.env.GEMINI_API_KEY || cfg.gemini?.key;
   if (!apiKey) throw new Error('Gemini API key not configured.');
   let parts = [{ text: prompt }];
   if (base64Image && mimeType) parts.push({ inlineData: { mimeType: mimeType, data: base64Image } });
 
+  const model = base64Image
+    ? (process.env.GEMINI_MODEL || 'gemini-3.8-flash')
+    : (process.env.GEMINI_FAST_MODEL || 'gemini-3.5-flash-lite');
   const body = { contents: [{ parts: parts }] };
   if (isJson) body.generationConfig = { responseMimeType: "application/json" };
 
@@ -452,7 +459,7 @@ async function callGemini(prompt, isJson = false, base64Image = null, mimeType =
   let retries = 3;
   while (retries > 0) {
     try {
-      response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=' + apiKey, {
+      response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
       if (response.ok) break;
@@ -573,7 +580,8 @@ exports.processImage = functions.storage.object().onFinalize(async (object) => {
 exports.triggerPublish = functions.https.onCall(async (data, context) => {
   if (!isAdmin(context)) throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
 
-  const githubToken = functions.config().github.token;
+  const cfg = typeof functions.config === 'function' ? (functions.config() || {}) : {};
+  const githubToken = process.env.GITHUB_TOKEN || cfg.github?.token || '';
   if (!githubToken) throw new functions.https.HttpsError('internal', 'GitHub token not configured.');
 
   try {
