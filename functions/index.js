@@ -2552,3 +2552,9 @@ Object.assign(exports, lifecycleModule.exports);
 Object.assign(exports, workerModule.exports);
 Object.assign(exports, analyticsModule);
 Object.assign(exports, marketplaceItemsModule.exports);
+
+const cashbookModule = require('./cashbook')({
+  functions,
+  admin
+});
+Object.assign(exports, cashbookModule.exports);

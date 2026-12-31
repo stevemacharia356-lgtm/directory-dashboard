@@ -240,5 +240,13 @@ service cloud.firestore {
     match /townCoords/{cacheKey} {
       allow read, write: if false;
     }
+
+    // =========================================================================
+    // PRIVATE SME CASHBOOK (PHASE 3A — 100% SERVER-ONLY VIA CLOUD FUNCTIONS)
+    // =========================================================================
+
+    match /ownerCashbook/{entryId} {
+      allow read, write: if false;
+    }
   }
 }
