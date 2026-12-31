@@ -828,10 +828,42 @@ exports.askDirectoryAssistant = functions.runWith({ timeoutSeconds: 120 }).https
   if (mode === 'marketplace') {
     try {
       const buyerTown = sanitizeUntrustedChatText(data?.buyerTown || '', 80);
+      const nicheSlug = sanitizeUntrustedChatText(data?.nicheSlug || '', 80).toLowerCase();
+      const nicheDisplay = sanitizeUntrustedChatText(data?.nicheDisplay || '', 80);
+      let itemContext = null;
+      if (data?.itemContext && typeof data.itemContext === 'object' && !Array.isArray(data.itemContext)) {
+        const ic = data.itemContext;
+        const rawSpecs = ic.specs && typeof ic.specs === "object" ? ic.specs : {};
+        const cleanSpecs = {};
+        Object.keys(rawSpecs).slice(0, 12).forEach((k) => {
+          const sk = sanitizeUntrustedChatText(k, 40);
+          const sv = sanitizeUntrustedChatText(rawSpecs[k], 120);
+          if (sk && sv) cleanSpecs[sk] = sv;
+        });
+        itemContext = {
+          itemDocId: sanitizeUntrustedChatText(ic.itemDocId || '', 150),
+          name: sanitizeUntrustedChatText(ic.name || '', 120),
+          priceKES: Number(ic.priceKES) || 0,
+          priceUnit: sanitizeUntrustedChatText(ic.priceUnit || '', 30),
+          shopName: sanitizeUntrustedChatText(ic.shopName || '', 120),
+          shopUrl: sanitizeUrlInput(ic.shopUrl || '', 200, false),
+          url: sanitizeUrlInput(ic.url || '', 200, false),
+          townDisplay: sanitizeUntrustedChatText(ic.townDisplay || '', 80),
+          nicheSlug: sanitizeUntrustedChatText(ic.nicheSlug || '', 80).toLowerCase(),
+          nicheDisplay: sanitizeUntrustedChatText(ic.nicheDisplay || '', 80),
+          status: sanitizeUntrustedChatText(ic.status || 'active', 30),
+          fullDescription: sanitizeUntrustedChatText(ic.fullDescription || '', 500),
+          specs: cleanSpecs,
+          bulkTiers: Array.isArray(ic.bulkTiers) ? ic.bulkTiers.slice(0, 6).map(t => ({ minQty: Number(t?.minQty) || 0, priceKES: Number(t?.priceKES) || 0 })) : []
+        };
+      }
       return await hybridSearch.answerMarketplaceQuery({
         question: cleanQuestion,
         chatHistory: cleanHistory,
-        buyerTown
+        buyerTown,
+        nicheSlug,
+        nicheDisplay,
+        itemContext
       });
     } catch (error) {
       console.error('Marketplace shopkeeper assistant failed:', error);

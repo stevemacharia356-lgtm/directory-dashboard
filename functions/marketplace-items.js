@@ -286,6 +286,48 @@ module.exports = function createMarketplaceItemsModule({
   markBuildDirty
 }) {
   const db = admin.firestore();
+  const AUTO_ITEM_REBUILD_COOLDOWN_MS = 20 * 60 * 1000;
+
+  async function maybeScheduleDebouncedAutoRebuild(reason) {
+    try {
+      const cfg = typeof functions.config === "function" ? functions.config() : {};
+      const githubToken = (process.env.GITHUB_TOKEN || (cfg.github && cfg.github.token) || "").trim();
+      if (!githubToken) return false;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const buildRef = db.collection("system").doc("build_status");
+      const shouldDispatch = await db.runTransaction(async (t) => {
+        const snap = await t.get(buildRef);
+        const d = snap.exists ? snap.data() : {};
+        const lastManual = Number(d && d.lastManualDispatchAtMs) || 0;
+        const lastAuto = Number(d && d.lastAutoItemRebuildAtMs) || 0;
+        const lastAny = Math.max(lastManual, lastAuto);
+        if (nowMs - lastAny < AUTO_ITEM_REBUILD_COOLDOWN_MS) return false;
+        t.set(buildRef, {
+          lastManualDispatchAtMs: nowMs,
+          lastAutoItemRebuildAtMs: nowMs,
+          lastManualDispatchAt: nowIso,
+          lastDispatchBy: "auto_item_freshness:" + String(reason || "status").slice(0, 60)
+        }, { merge: true });
+        return true;
+      });
+      if (!shouldDispatch) return false;
+      const resp = await fetch("https://api.github.com/repos/stevemacharia356-lgtm/directory-engine/dispatches", {
+        method: "POST",
+        headers: {
+          Authorization: "token " + githubToken,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ event_type: "manual-deploy" })
+      });
+      if (!resp.ok) console.warn("[marketplace-items] Auto rebuild dispatch HTTP", resp.status);
+      return resp.ok;
+    } catch (err) {
+      console.warn("[marketplace-items] Auto rebuild skipped:", err.message);
+      return false;
+    }
+  }
 
   async function syncEntityMarketplaceItems({
     entityType,
@@ -782,8 +824,12 @@ module.exports = function createMarketplaceItemsModule({
     if (typeof markBuildDirty === 'function') {
       await markBuildDirty(`Item ${action} (${resolvedDocId})`);
     }
+    let autoRebuildDispatched = false;
+    if (['mark_sold', 'mark_out_of_stock', 'mark_in_stock', 'drop_price'].includes(action)) {
+      autoRebuildDispatched = await maybeScheduleDebouncedAutoRebuild(action);
+    }
 
-    return { success: true, action, item: { ...cur, ...patch }, summary };
+    return { success: true, action, autoRebuildDispatched, item: { ...cur, ...patch }, summary };
   });
 
   return {

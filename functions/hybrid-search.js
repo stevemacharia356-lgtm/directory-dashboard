@@ -356,6 +356,23 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
   const db = admin.firestore();
   let cachedOverview = null;
   let cachedOverviewAt = 0;
+  const nicheBlueprintCache = new Map();
+
+  async function getNicheBlueprintCached(nicheSlug) {
+    const clean = slugify(nicheSlug || '');
+    if (!clean) return null;
+    const now = Date.now();
+    const hit = nicheBlueprintCache.get(clean);
+    if (hit && (now - hit.at) < OVERVIEW_CACHE_TTL_MS) return hit.data;
+    try {
+      const snap = await db.collection('nicheFields').doc(clean).get();
+      const data = snap.exists ? snap.data() : null;
+      nicheBlueprintCache.set(clean, { data, at: now });
+      return data;
+    } catch (err) {
+      return null;
+    }
+  }
 
   async function getDirectoryOverview() {
     const now = Date.now();
@@ -1351,15 +1368,14 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
   async function rewriteUserQuery(question, history, overview) {
     const fallback = localFallbackRewrite(question, history, overview);
+    const historyLines = Array.isArray(history) && history.length > 0
+      ? history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
+      : 'None';
     const combinedContextText = `${question} ${historyLines}`;
     const knownLocations = selectRelevantOverviewEntries(overview?.locations || [], combinedContextText, 180)
       .map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
     const knownNiches = selectRelevantOverviewEntries(overview?.niches || [], combinedContextText, 180)
       .map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
-
-    const historyLines = Array.isArray(history) && history.length > 0
-      ? history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
-      : 'None';
 
     const prompt = `You are a fast search query parser for Kedirectory (Kenya business directory & local marketplace).
 ACTIVE TOWNS: ${knownLocations || 'Hindi, Lamu, Mombasa, Nairobi'}
@@ -1890,7 +1906,7 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     };
   }
 
-  async function answerMarketplaceQuery({ question, chatHistory = [], buyerTown = '' }) {
+  async function answerMarketplaceQuery({ question, chatHistory = [], buyerTown = '', nicheSlug = '', nicheDisplay = '', itemContext = null }) {
     const overview = await getDirectoryOverview();
     if (!overview) {
       return {
@@ -1900,13 +1916,22 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
 
     const history = cleanChatHistory(chatHistory, question);
     const cleanBuyerTown = slugify(buyerTown || '');
+    const activeNicheSlug = slugify(nicheSlug || (itemContext && itemContext.nicheSlug) || '');
+    const activeNicheName = String(nicheDisplay || (itemContext && itemContext.nicheDisplay) || '').trim();
     const isNearMeAsk = /\b(near me|nearby|closest|around me|around here|karibu nami|hapa karibu)\b/i.test(question);
 
-    const rewritten = await rewriteUserQuery(question, history, overview);
+    const [rewritten, nicheDoc] = await Promise.all([
+      rewriteUserQuery(question, history, overview),
+      activeNicheSlug ? getNicheBlueprintCached(activeNicheSlug) : Promise.resolve(null)
+    ]);
+
     let activeLoc = rewritten.location;
     if (!activeLoc && cleanBuyerTown) {
       const validLocs = new Set((overview.locations || []).map(l => l.slug));
       if (validLocs.has(cleanBuyerTown)) activeLoc = cleanBuyerTown;
+    }
+    if (activeNicheSlug && !rewritten.niche) {
+      rewritten.niche = activeNicheSlug;
     }
 
     const wantsDelivery = /\b(deliver|delivery|peleka|boda|shipping|send)\b/i.test(rewritten.standaloneQuery);
@@ -1915,49 +1940,94 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     rewritten.wantsPayOnDelivery = wantsPayOnDelivery;
     if (activeLoc) rewritten.location = activeLoc;
 
-    if (rewritten.intentType === 'greeting_or_vague' && !cleanBuyerTown) {
+    if (rewritten.intentType === 'greeting_or_vague' && !cleanBuyerTown && !activeNicheSlug && !itemContext) {
       const sampleTowns = (overview.locations || []).slice(0, 4).map(l => l.name).join(', ');
       return {
         answer: `What are you looking to buy or book today? Tell me the item and your town${sampleTowns ? ` (e.g. ${sampleTowns})` : ''} and I'll find real prices and trusted local shops for you.`
       };
     }
 
-    if (isNearMeAsk && !activeLoc) {
+    if (isNearMeAsk && !activeLoc && !itemContext) {
       const sampleTowns = (overview.locations || []).slice(0, 5).map(l => l.name).join(', ');
       return {
         answer: `Which town or estate are you in right now? Tell me your area${sampleTowns ? ` (for example: ${sampleTowns})` : ''} so I show you the closest shops and prices.`
       };
     }
 
-    const [vectorRes, keywordRes, storeSnap] = await Promise.allSettled([
+    let liveFocusedItem = null;
+    if (itemContext && itemContext.itemDocId) {
+      try {
+        const iSnap = await db.collection('marketplaceItems').doc(String(itemContext.itemDocId)).get();
+        if (iSnap.exists && iSnap.data().isGated !== true) {
+          liveFocusedItem = iSnap.data();
+        }
+      } catch (e) {}
+    }
+
+    const queryTasks = [
       runVectorArm(rewritten),
       runKeywordArm(rewritten),
       activeLoc
-        ? db.collection('searchIndex')
-            .where('locationSlug', '==', activeLoc)
-            .where('bookingsEnabled', '==', true)
-            .limit(40)
-            .get()
-        : db.collection('searchIndex')
-            .where('bookingsEnabled', '==', true)
-            .limit(60)
-            .get()
-    ]);
-
-    const mergedMap = new Map();
-    if (vectorRes.status === 'fulfilled') vectorRes.value.forEach(d => mergedMap.set(d.id, d));
-    if (keywordRes.status === 'fulfilled') keywordRes.value.forEach(d => { if (!mergedMap.has(d.id)) mergedMap.set(d.id, d); });
-    if (storeSnap.status === 'fulfilled') {
-      storeSnap.value.forEach(doc => {
-        if (!mergedMap.has(doc.id)) mergedMap.set(doc.id, { id: doc.id, ...doc.data() });
-      });
+        ? db.collection('searchIndex').where('locationSlug', '==', activeLoc).where('bookingsEnabled', '==', true).limit(40).get()
+        : db.collection('searchIndex').where('bookingsEnabled', '==', true).limit(60).get()
+    ];
+    if (activeNicheSlug) {
+      queryTasks.push(
+        db.collection('searchIndex').where('nicheSlug', '==', activeNicheSlug).limit(40).get()
+      );
     }
+
+    const results = await Promise.allSettled(queryTasks);
+    const mergedMap = new Map();
+    results.forEach((res) => {
+      if (res.status !== 'fulfilled' || !res.value) return;
+      if (Array.isArray(res.value)) {
+        res.value.forEach(d => { if (d && !mergedMap.has(d.id)) mergedMap.set(d.id, d); });
+      } else if (typeof res.value.forEach === 'function') {
+        res.value.forEach(doc => { if (!mergedMap.has(doc.id)) mergedMap.set(doc.id, { id: doc.id, ...doc.data() }); });
+      }
+    });
 
     const { topItems, fallbackShops } = scoreMarketplaceItems(Array.from(mergedMap.values()), rewritten, activeLoc);
 
     const historyText = history.length > 0
       ? 'RECENT CHAT:\n' + history.map(m => `${m.role === 'user' ? 'Buyer' : 'Assistant'}: ${m.text}`).join('\n') + '\n\n'
       : '';
+
+    const bp = nicheDoc && nicheDoc.marketplaceBlueprint ? nicheDoc.marketplaceBlueprint : null;
+    let specialistBlock = "";
+    if (bp || activeNicheName) {
+      const parts = [];
+      if (activeNicheName) parts.push(`Specialty Category: ${activeNicheName} (${BASE_URL}/marketplace/${activeNicheSlug}/)`);
+      if (bp && bp.practicalGuide) parts.push(`Buyer Practical Guide: ${bp.practicalGuide}`);
+      if (bp && Array.isArray(bp.buyerChecklist) && bp.buyerChecklist.length) {
+        parts.push(`Anti-Scam & Inspection Tips: ${bp.buyerChecklist.slice(0, 4).join(' | ')}`);
+      }
+      if (bp && Array.isArray(bp.scanAnchors) && bp.scanAnchors.length) {
+        parts.push(`Key Specs Buyers Check: ${bp.scanAnchors.join(', ')}`);
+      }
+      specialistBlock = `\nNICHE SPECIALIST KNOWLEDGE:\n${parts.join("\n")}\n`;
+    }
+
+    let focusedItemBlock = "";
+    const itemSrc = liveFocusedItem || itemContext;
+    if (itemSrc && itemSrc.name) {
+      const fPrice = Number(itemSrc.priceKES) > 0 ? `KES ${Math.round(Number(itemSrc.priceKES)).toLocaleString("en-KE")}${itemSrc.priceUnit ? " " + itemSrc.priceUnit : ""}` : "Ask seller for quote";
+      const fSpecs = itemSrc.specs && typeof itemSrc.specs === "object" ? Object.entries(itemSrc.specs).map(([k, v]) => `${k}: ${v}`).join(", ") : "";
+      const fBulk = Array.isArray(itemSrc.bulkTiers) && itemSrc.bulkTiers.length ? itemSrc.bulkTiers.map(t => `${t.minQty}+ @ KES ${t.priceKES}`).join(", ") : "";
+      const fUrl = itemSrc.url ? `${BASE_URL}${itemSrc.url}` : "";
+      const fShopUrl = itemSrc.shopUrl ? `${BASE_URL}${itemSrc.shopUrl}#shop` : "";
+      focusedItemBlock = [
+        "\nCURRENT ITEM VIEWED BY BUYER (PRIMARY SUBJECT):",
+        `Item: ${itemSrc.name} | Price: ${fPrice} | Status: ${itemSrc.status || "active"}`,
+        itemSrc.shopName ? `Shop: ${itemSrc.shopName} in ${itemSrc.townDisplay || activeLoc || "Kenya"}` : "",
+        fSpecs ? `Specs: ${fSpecs}` : "",
+        fBulk ? `Bulk Pricing Tiers: ${fBulk}` : "",
+        itemSrc.fullDescription || itemSrc.description ? `Details: ${String(itemSrc.fullDescription || itemSrc.description).slice(0, 500)}` : "",
+        fUrl ? `Item Page: ${fUrl}` : "",
+        fShopUrl ? `Seller Shop: ${fShopUrl}` : ""
+      ].filter(Boolean).join("\n") + "\n";
+    }
 
     const candidateLines = topItems.map((pick, idx) => {
       const s = pick.shop;
@@ -1997,9 +2067,14 @@ STRICT FORMATTING & CONVERSATIONAL RULES:
     }).join('\n\n');
 
     const knownTownsLine = (overview.locations || []).slice(0, 12).map(l => l.name).join(', ');
+    const roleDesc = itemSrc && itemSrc.name
+      ? `a sharp Kenyan product & shop specialist helping a buyer evaluate "${itemSrc.name}"`
+      : activeNicheName
+        ? `a sharp, warm Kenyan ${activeNicheName} specialist & shopper on Kedirectory Marketplace`
+        : "a sharp, warm, natural Kenyan shopkeeper & personal shopper on Kedirectory Marketplace";
 
-    const prompt = `You are a sharp, warm, natural Kenyan shopkeeper & personal shopper on Kedirectory Marketplace.
-${historyText}BUYER MESSAGE: "${question}"
+    const prompt = `You are ${roleDesc}.
+${historyText}${specialistBlock}${focusedItemBlock}BUYER MESSAGE: "${question}"
 BUYER TOWN CONTEXT: ${activeLoc || 'Not specified yet'}
 
 VERIFIED MARKETPLACE OPTIONS (USE ONLY THESE — NEVER INVENT PRICES OR LINKS):
@@ -2007,19 +2082,18 @@ ${candidateLines || 'No fixed-price catalog items matched directly.'}
 
 ${(!topItems.length && fallbackLines) ? `VERIFIED LOCAL SHOPS IN DIRECTORY:\n${fallbackLines}\n` : ''}
 ACTIVE TOWNS ON KEDIRECTORY: ${knownTownsLine}
+MARKETPLACE LOBBY LINK: ${BASE_URL}/marketplace/
 
 STRICT CONVERSATIONAL & SALES RULES:
-1. NATURAL HUMAN TONE: NEVER start with "Karibu!", "Hello!", "Certainly!", or robotic filler. Talk directly and helpfully like a smart Kenyan shop assistant. Mirror English, Swahili, or Sheng naturally.
-2. ULTRA-CONCISE (MOBILE FRIENDLY): Keep the entire reply crisp and scannable (1 short opening line + max 3 bulleted options). No long essays, no ### markdown headings.
-3. FOR EACH OPTION (UP TO 3), INCLUDE ON 1–2 CLEAN LINES:
+1. NATURAL HUMAN TONE: NEVER start with "Karibu!", "Hello!", "Certainly!", or robotic filler. Talk directly and helpfully like a knowledgeable Kenyan specialist. Mirror English, Swahili, or Sheng naturally.
+2. ULTRA-CONCISE (MOBILE FRIENDLY): Keep the entire reply crisp and scannable (1 short opening line + max 3 bulleted options or practical inspection tips). No long essays, no ### markdown headings.
+3. ITEM-LEVEL & NICHE EXPERTISE: When CURRENT ITEM VIEWED BY BUYER is provided, answer specs/bulk/status questions directly from it first, and suggest alternatives from VERIFIED MARKETPLACE OPTIONS if sold/out of stock or if buyer asks to compare. When NICHE SPECIALIST KNOWLEDGE is provided, weave relevant anti-scam or spec checks naturally when asked what to check.
+4. FOR EACH OPTION (UP TO 3), INCLUDE ON 1–2 CLEAN LINES:
    - Label + Item & exact KES Price + Shop & Town
    - Short payment terms (e.g. "Pay on delivery / direct M-Pesa")
    - Exact clickable links from above: <a href="...">Order / Book</a> (or <a href="...">Profile</a>) and <a href="https://wa.me/...">WhatsApp</a>
-4. ZERO DEAD ENDS:
-   - If VERIFIED MARKETPLACE OPTIONS is empty but VERIFIED LOCAL SHOPS IN DIRECTORY has matches, say briefly that no fixed price is listed online yet and offer those verified shops to WhatsApp/Call directly.
-   - If neither matched and no town was given, politely ask which town they're in (mentioning 2–3 real active towns).
-   - If neither matched for a specific town, honestly say we don't have that item listed there yet and invite them to try a nearby town or category.
-5. LOCATION CLARITY: "Hindi" ALWAYS means Hindi town in Lamu County, Kenya. Never write in the Hindi language.`;
+5. ZERO DEAD ENDS: If VERIFIED MARKETPLACE OPTIONS is empty but VERIFIED LOCAL SHOPS IN DIRECTORY has matches, offer those verified dealers to WhatsApp/Call directly. Also link <a href="${BASE_URL}/marketplace/">Browse All Marketplace Categories</a> if buyer wants another category.
+6. LOCATION CLARITY: "Hindi" ALWAYS means Hindi town in Lamu County, Kenya. Never write in the Hindi language.`;
 
     const answer = await callTaskAI('chat_reply', prompt, {
       isJson: false,
