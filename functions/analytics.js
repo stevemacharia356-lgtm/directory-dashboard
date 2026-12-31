@@ -1061,5 +1061,230 @@ module.exports = function ({ functions, admin, isAdmin, isListingLocked, require
     }
   });
 
-  return { trackAnalyticsEvent, adminGetAnalytics, ownerGetAnalytics, workerGetAnalytics };
+
+  // =========================================================================
+  // 5. OWNER: MONTHLY "YOUR SHOP VALUE REPORT" DIGEST (PHASE 4B)
+  // =========================================================================
+  const ownerGetMonthlyValueReport = functions.runWith({ timeoutSeconds: 60, memory: '256MB' }).https.onCall(async (data, context) => {
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Login required.');
+    const uid = context.auth.uid;
+    const now = new Date();
+    const currentMonthKey = getNairobiDateStr(now).slice(0, 7);
+    const requestedMonth = String(data?.monthKey || currentMonthKey).trim();
+    const monthKey = /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth) ? requestedMonth : currentMonthKey;
+    const prevMonthKey = getPreviousMonthKey(monthKey);
+    const monthStart = monthKey + '-01';
+    const monthEnd = monthKey + '-31';
+
+    try {
+      const [dirSnap, bizSnap, bookingsSnap, cashSnap] = await Promise.all([
+        db.collection('directories').get(),
+        db.collection('businesses').where('ownerUid', '==', uid).get(),
+        db.collection('bookings').where('ownerUid', '==', uid).get(),
+        db.collection('ownerCashbook')
+          .where('ownerUid', '==', uid)
+          .where('monthKey', '==', monthKey)
+          .limit(500)
+          .get()
+      ]);
+
+      const ownedEntities = [];
+      dirSnap.forEach((doc) => {
+        const d = doc.data() || {};
+        const dirId = doc.id;
+        (Array.isArray(d.listings) ? d.listings : []).forEach((l) => {
+          if (!l || (l.ownerUid !== uid && !(Array.isArray(l.coOwnerUids) && l.coOwnerUids.includes(uid)))) return;
+          const lId = String(l.id || l.slug || '').trim();
+          ownedEntities.push({
+            entityKey: 'dir__' + dirId + '__' + lId,
+            targetType: 'listing',
+            directoryId: dirId,
+            targetId: lId,
+            name: l.name || lId,
+            nicheDisplay: d.nicheDisplay || d.nicheSlug || 'Business',
+            locationDisplay: d.locationDisplay || d.location || 'Kenya',
+            liveUrl: 'https://kedirectory.co.ke/' + dirId + '/' + (l.slug || lId) + '/',
+            editUrl: 'edit-listing.html?dir=' + encodeURIComponent(dirId) + '&id=' + encodeURIComponent(lId),
+            bookingUrl: 'booking-setup.html?dir=' + encodeURIComponent(dirId) + '&id=' + encodeURIComponent(lId),
+            raw: l
+          });
+        });
+      });
+
+      bizSnap.forEach((doc) => {
+        const b = doc.data() || {};
+        const bizId = doc.id;
+        const liveUrl = b.routeType === 'niche_location' && b.routeDirectory
+          ? 'https://kedirectory.co.ke/' + b.routeDirectory + '/' + (b.slug || bizId) + '/'
+          : 'https://kedirectory.co.ke/business/' + (b.slug || bizId) + '/';
+        ownedEntities.push({
+          entityKey: 'biz__' + bizId,
+          targetType: 'business',
+          directoryId: '__business__',
+          targetId: bizId,
+          name: b.name || bizId,
+          nicheDisplay: b.nicheDisplay || b.category || b.nicheSlug || 'Business',
+          locationDisplay: b.locationDisplay || b.location || 'Kenya',
+          liveUrl,
+          editUrl: 'edit-listing.html?dir=__business__&id=' + encodeURIComponent(bizId),
+          bookingUrl: 'booking-setup.html?dir=__business__&id=' + encodeURIComponent(bizId),
+          raw: b
+        });
+      });
+
+      const entityKeys = ownedEntities.map((e) => e.entityKey);
+      const dailyDocs = [];
+      for (let i = 0; i < entityKeys.length; i += 30) {
+        const snap = await db.collection('analyticsDaily')
+          .where('entityKey', 'in', entityKeys.slice(i, i + 30))
+          .where('date', '>=', monthStart)
+          .where('date', '<=', monthEnd)
+          .get();
+        snap.forEach((doc) => dailyDocs.push(doc.data() || {}));
+      }
+
+      const monthByKey = new Map();
+      dailyDocs.forEach((d) => {
+        if (!d.entityKey) return;
+        if (!monthByKey.has(d.entityKey)) monthByKey.set(d.entityKey, emptyMetrics());
+        addMetrics(monthByKey.get(d.entityKey), d);
+      });
+
+      const bookingsByEntity = new Map();
+      const totalOrders = { received: 0, confirmedOrDone: 0, estimatedKES: 0, confirmedKES: 0 };
+      bookingsSnap.forEach((doc) => {
+        const b = doc.data() || {};
+        const dt = toDateSafe(b.createdAt);
+        if (!dt || getNairobiDateStr(dt).slice(0, 7) !== monthKey) return;
+        const st = String(b.status || 'pending').toLowerCase();
+        const est = Number(b.estimatedTotalKES || 0);
+        const tKey = (b.targetType === 'business' || b.directoryId === '__business__')
+          ? ('biz__' + (b.businessId || b.listingId))
+          : ('dir__' + b.directoryId + '__' + (b.listingId || b.listingSlug));
+
+        if (!bookingsByEntity.has(tKey)) {
+          bookingsByEntity.set(tKey, { received: 0, confirmedOrDone: 0, estimatedKES: 0, confirmedKES: 0 });
+        }
+        const slot = bookingsByEntity.get(tKey);
+        slot.received += 1;
+        slot.estimatedKES += est;
+        totalOrders.received += 1;
+        totalOrders.estimatedKES += est;
+        if (st === 'confirmed' || st === 'completed') {
+          slot.confirmedOrDone += 1;
+          slot.confirmedKES += est;
+          totalOrders.confirmedOrDone += 1;
+          totalOrders.confirmedKES += est;
+        }
+      });
+
+      let cashbookMoneyInKES = 0;
+      let cashbookMoneyOutKES = 0;
+      let cashbookOrdersSalesKES = 0;
+      let cashbookWalkInSalesKES = 0;
+      const cashbookInByEntity = new Map();
+
+      cashSnap.forEach((doc) => {
+        const c = doc.data() || {};
+        if (c.status !== 'paid') return;
+        const amt = Number(c.amountKES || 0);
+        if (!Number.isFinite(amt) || amt <= 0) return;
+        if (c.type === 'money_in') {
+          cashbookMoneyInKES += amt;
+          if (c.bookingId) cashbookOrdersSalesKES += amt;
+          else cashbookWalkInSalesKES += amt;
+          if (c.businessKey) {
+            cashbookInByEntity.set(c.businessKey, (cashbookInByEntity.get(c.businessKey) || 0) + amt);
+          }
+        } else if (c.type === 'money_out') {
+          cashbookMoneyOutKES += amt;
+        }
+      });
+
+      const totalTraffic = emptyMetrics();
+      const businesses = ownedEntities.map((ent) => {
+        const standing = getStandingDetails(ent.raw, isListingLocked, now);
+        const health = computePageHealth(ent.raw, standing.locked, false);
+        const m = monthByKey.get(ent.entityKey) || emptyMetrics();
+        addMetrics(totalTraffic, m);
+        const ord = bookingsByEntity.get(ent.entityKey) || { received: 0, confirmedOrDone: 0, estimatedKES: 0, confirmedKES: 0 };
+        const cbIn = Math.round(cashbookInByEntity.get(ent.entityKey) || 0);
+        const totalClicks = m.callClicks + m.whatsappClicks + m.mapClicks + m.bookClicks + m.websiteClicks;
+        const revSum = ent.raw.reviewSummary || {};
+        const topTip = health.tips[0] || null;
+        let topSuggestion = topTip ? topTip.tip : 'Share your #shop link on WhatsApp Status & ask happy buyers for a Verified Review!';
+        let topSuggestionUrl = topTip
+          ? (topTip.step === 'booking' ? ent.bookingUrl : topTip.step === 'renew' ? null : (ent.editUrl + '&step=' + topTip.step))
+          : ent.bookingUrl;
+
+        return {
+          entityKey: ent.entityKey,
+          name: ent.name,
+          nicheDisplay: ent.nicheDisplay,
+          locationDisplay: ent.locationDisplay,
+          liveUrl: ent.liveUrl,
+          shopUrl: ent.raw.bookingsEnabled === true ? (ent.liveUrl + '#shop') : ent.liveUrl,
+          standingStatus: standing.status,
+          annualPriceKES: Number(ent.raw.annualPriceKES) > 0 ? Number(ent.raw.annualPriceKES) : DEFAULT_ANNUAL_PRICE_KES,
+          healthScore: health.score,
+          views: m.views,
+          callClicks: m.callClicks,
+          whatsappClicks: m.whatsappClicks,
+          mapClicks: m.mapClicks,
+          bookClicks: m.bookClicks,
+          websiteClicks: m.websiteClicks,
+          chatOpens: m.chatOpens,
+          totalClicks,
+          ordersReceived: ord.received,
+          ordersConfirmedOrDone: ord.confirmedOrDone,
+          ordersConfirmedKES: Math.round(ord.confirmedKES),
+          cashbookSalesKES: cbIn,
+          reviewCount: Number(revSum.count || 0),
+          avgRating: Number(revSum.avgRating || 0),
+          topSuggestion,
+          topSuggestionUrl
+        };
+      });
+
+      const totalClicksAll = totalTraffic.callClicks + totalTraffic.whatsappClicks + totalTraffic.mapClicks + totalTraffic.bookClicks + totalTraffic.websiteClicks;
+      const bestBiz = businesses.slice().sort((a, b) => (b.totalClicks - a.totalClicks) || (b.views - a.views))[0] || null;
+
+      return {
+        success: true,
+        monthKey,
+        prevMonthKey,
+        currentMonthKey,
+        generatedAt: now.toISOString(),
+        totals: {
+          businessCount: businesses.length,
+          views: totalTraffic.views,
+          totalClicks: totalClicksAll,
+          callClicks: totalTraffic.callClicks,
+          whatsappClicks: totalTraffic.whatsappClicks,
+          mapClicks: totalTraffic.mapClicks,
+          bookClicks: totalTraffic.bookClicks,
+          websiteClicks: totalTraffic.websiteClicks,
+          chatOpens: totalTraffic.chatOpens,
+          ordersReceived: totalOrders.received,
+          ordersConfirmedOrDone: totalOrders.confirmedOrDone,
+          ordersEstimatedKES: Math.round(totalOrders.estimatedKES),
+          ordersConfirmedKES: Math.round(totalOrders.confirmedKES),
+          cashbookMoneyInKES: Math.round(cashbookMoneyInKES),
+          cashbookMoneyOutKES: Math.round(cashbookMoneyOutKES),
+          cashbookEstProfitKES: Math.round(cashbookMoneyInKES - cashbookMoneyOutKES),
+          cashbookOrdersSalesKES: Math.round(cashbookOrdersSalesKES),
+          cashbookWalkInSalesKES: Math.round(cashbookWalkInSalesKES),
+          commissionSavedNote: 'KES 0 commission taken by Kedirectory (you keep 100%)'
+        },
+        topSuggestion: bestBiz ? bestBiz.topSuggestion : 'Add your business & products to start tracking monthly value.',
+        topSuggestionUrl: bestBiz ? bestBiz.topSuggestionUrl : null,
+        businesses
+      };
+    } catch (err) {
+      console.error('[ownerGetMonthlyValueReport] failed:', err);
+      throw new functions.https.HttpsError('internal', 'Failed to load monthly value report: ' + err.message);
+    }
+  });
+
+  return { trackAnalyticsEvent, adminGetAnalytics, ownerGetAnalytics, workerGetAnalytics, ownerGetMonthlyValueReport };
 };

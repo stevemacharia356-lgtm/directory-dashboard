@@ -7,3 +7,7 @@ functions/serviceAccountImages.json
 firebase-debug.log
 firebase-debug.*.log
 *.backup
+.env
+.env.*
+functions/.env
+functions/.env.*
