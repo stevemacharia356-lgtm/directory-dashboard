@@ -44,7 +44,7 @@ function whatsappBusinessOutreach(phone, name, docId, isVerified) {
     : 'https://owners.kedirectory.co.ke';
   const msg = isVerified
     ? `Habari! Reaching out from Kedirectory regarding ${name || 'your business page'}.`
-    : `Habari! Your business "${name || ''}" is live on Kedirectory. Claim your page free for 14 days here: ${claimUrl}`;
+    : `Habari! Your business "${name || ''}" is live on Kedirectory. Claim your page free for 45 days here: ${claimUrl}`;
 
   if (typeof openCustomWhatsApp === 'function') {
     openCustomWhatsApp(phone, msg);
@@ -189,6 +189,12 @@ function buildBusinessForm(data, docId) {
   window._editingBizDoc = data ? JSON.parse(JSON.stringify(data)) : null;
   window._editingBizId = docId || '';
   window._existingBizHero = d.heroImage || d.thumbnail || '';
+  window._bizProofBaseline = {
+    name: d.name || '',
+    tagline: d.tagline || '',
+    description: d.description || d.summary || '',
+    directions: d.directions || ''
+  };
 
   const isExistingEdit = Boolean(docId);
   const isNicheLocation = d.routeType === 'niche_location';
@@ -284,6 +290,7 @@ function buildBusinessForm(data, docId) {
       '<button class="btn-primary" id="btnBizGenerateBlog" onclick="generateBizBlog(\'' + escapeBizHtml(docId || '') + '\')" style="width:auto; margin-bottom:1rem;">✨ Generate Blog with AI</button>' +
       '<div class="form-group"><label>Blog Title</label><input type="text" id="bizBlogTitle" value="' + escapeBizHtml((d.blog && d.blog.title) || '') + '"></div>' +
       '<div class="form-group"><label>Blog Body</label><textarea id="bizBlogBody" style="min-height:150px;">' + escapeBizHtml((d.blog && d.blog.body) || '') + '</textarea></div>' +
+      '<div style="margin-top:1.25rem; padding:0.75rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.65rem;"><label style="display:inline-flex; align-items:center; gap:0.45rem; font-size:0.86rem; font-weight:600; color:#334155; margin:0; cursor:pointer;"><input type="checkbox" id="bizKeepExactSpelling"> Keep my exact spelling (skip auto-correction)</label><button type="button" class="btn-secondary" style="width:auto; background:#eff6ff; color:#1d4ed8; border-color:#93c5fd;" onclick="proofreadBusinessForm(this)">✨ Proofread (Kenyan-Safe)</button></div>' +
       '<div style="display:flex; gap:1rem; margin-top:1rem; flex-wrap:wrap;"><button class="btn-secondary" onclick="goBackView()">Cancel</button><button class="btn-secondary" id="btnBizDraft" onclick="saveBusiness(\'draft\', \'' + escapeBizHtml(docId || '') + '\')">Save as Draft</button><button class="btn-primary" id="btnBizPublish" onclick="saveBusiness(\'published\', \'' + escapeBizHtml(docId || '') + '\')">Save & Publish</button></div>' +
     '</div>';
 
@@ -604,3 +611,22 @@ function deleteBusiness(slug, btnEl) {
     .then(() => showBusinessList())
     .catch(error => { console.error(error); if (btn) { btn.disabled = false; btn.textContent = 'Delete'; } });
 }
+
+function proofreadBusinessForm(btnEl) {
+  if (typeof runKenyanProofreadForFields !== 'function') {
+    alert('Proofread helper not loaded. Refresh the page.');
+    return;
+  }
+  runKenyanProofreadForFields({
+    specs: [
+      { key: 'name', id: 'bizName', mode: 'title' },
+      { key: 'tagline', id: 'bizTagline', mode: 'prose' },
+      { key: 'description', id: 'bizDescription', mode: 'prose' },
+      { key: 'directions', id: 'bizDirections', mode: 'prose' }
+    ],
+    keepExactCheckboxId: 'bizKeepExactSpelling',
+    btnEl,
+    baseline: window._bizProofBaseline || null
+  });
+}
+window.proofreadBusinessForm = proofreadBusinessForm;

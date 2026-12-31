@@ -118,6 +118,7 @@ const hybridSearch = require('./hybrid-search')({
   admin,
   isListingLocked
 });
+const utilsProofread = require('./utils-proofread');
 
 function sanitizeUrlInput(raw, maxLen = 250, requireHttp = false) {
   const s = String(raw || '').trim().slice(0, maxLen);
@@ -1286,12 +1287,12 @@ exports.setAdminClaim = functions.https.onCall(async (data, context) => {
 });
 
 // ============================================
-// 15. AI: SANITIZE OWNER INPUT (Typo Catcher)
+// 15. AI: SANITIZE OWNER INPUT & SYSTEM-WIDE KENYAN PROOFREADING
 // ============================================
-exports.sanitizeOwnerInput = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
+exports.sanitizeOwnerInput = functions.runWith({ timeoutSeconds: 60 }).https.onCall(async (data, context) => {
   await verifyListingOwnership(context, data.listingId, data.directoryId, data.businessId);
 
-  const { fields } = data;
+  const { fields, changedKeys = null, keepExactSpelling = false } = data || {};
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
     throw new functions.https.HttpsError('invalid-argument', 'Fields object required.');
   }
@@ -1302,33 +1303,69 @@ exports.sanitizeOwnerInput = functions.runWith({ timeoutSeconds: 120 }).https.on
     hours: String(fields.hours || '').slice(0, 800)
   };
 
-  const prompt = `You are a professional proofreader for Kenyan business listings. Review the following text fields for typos, spelling errors, capitalization issues, and grammar mistakes.
-
-FIELDS:
-${JSON.stringify(cleanFields, null, 2)}
-
-RULES:
-1. Fix ONLY obvious typos, misspellings, and capitalization errors.
-2. Do NOT rewrite sentences or change the meaning.
-3. Do NOT change Kenyan-specific terms, brand names, or local words.
-4. Preserve the original tone and style.
-5. If no issues found, return the original text.
-
-Return ONLY valid JSON in this format:
-{
-  "hasIssues": true/false,
-  "corrected": { same keys as input, with corrected values },
-  "issues": [
-    { "field": "fieldName", "original": "...", "corrected": "...", "type": "typo|capitalization|grammar" }
-  ]
-}`;
-
   try {
-    const text = await callAI(prompt, true, null, null, 'moderation_typo');
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('Failed to parse JSON');
-    return JSON.parse(jsonMatch[0]);
-  } catch (error) { throw new functions.https.HttpsError('internal', error.message); }
+    return await utilsProofread.proofreadFieldsBatch({
+      fields: cleanFields,
+      modeMap: { name: 'title', summary: 'prose', directions: 'prose', hours: 'prose' },
+      changedKeys: Array.isArray(changedKeys) ? changedKeys : null,
+      keepExactSpelling: Boolean(keepExactSpelling),
+      callTaskAI: hybridSearch.callTaskAI,
+      timeoutMs: 800
+    });
+  } catch (error) {
+    throw new functions.https.HttpsError('internal', error.message);
+  }
+});
+
+exports.proofreadKenyanText = functions.runWith({ timeoutSeconds: 30 }).https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError('unauthenticated', 'Login required.');
+  }
+  const {
+    fields = null,
+    text = null,
+    mode = 'prose',
+    modeMap = {},
+    changedKeys = null,
+    keepExactSpelling = false
+  } = data || {};
+
+  if (typeof text === 'string') {
+    const res = await utilsProofread.proofreadSingleField({
+      text: text.slice(0, 2500),
+      mode,
+      fieldName: 'text',
+      keepExactSpelling: Boolean(keepExactSpelling),
+      callTaskAI: hybridSearch.callTaskAI,
+      timeoutMs: 800
+    });
+    return {
+      hasIssues: Boolean(res.changed && res.corrected !== res.original),
+      corrected: res.corrected,
+      issues: res.changed ? [{ field: 'text', original: res.original, corrected: res.corrected, type: res.method }] : [],
+      keptExact: Boolean(res.keptExact)
+    };
+  }
+
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    throw new functions.https.HttpsError('invalid-argument', 'fields object or text string is required.');
+  }
+
+  const safeFields = {};
+  for (const k of Object.keys(fields).slice(0, 12)) {
+    if (typeof fields[k] === 'string') {
+      safeFields[k] = fields[k].slice(0, 2500);
+    }
+  }
+
+  return await utilsProofread.proofreadFieldsBatch({
+    fields: safeFields,
+    modeMap: (modeMap && typeof modeMap === 'object') ? modeMap : {},
+    changedKeys: Array.isArray(changedKeys) ? changedKeys : null,
+    keepExactSpelling: Boolean(keepExactSpelling),
+    callTaskAI: hybridSearch.callTaskAI,
+    timeoutMs: 800
+  });
 });
 
 // ============================================
@@ -2240,6 +2277,27 @@ exports.onDirectoryWriteSyncIndex = functions.runWith({ timeoutSeconds: 120 }).f
     try {
       const beforeData = change.before.exists ? change.before.data() : null;
       const afterData = change.after.exists ? change.after.data() : null;
+
+      if (afterData && Array.isArray(afterData.listings)) {
+        const beforeList = Array.isArray(beforeData?.listings) ? beforeData.listings : [];
+        for (const l of afterData.listings) {
+          if (!l || (!l.id && !l.slug)) continue;
+          const prev = beforeList.find(b => b && (b.id === l.id || b.slug === l.slug));
+          const itemsChanged = JSON.stringify(prev?.bookingItems || null) !== JSON.stringify(l.bookingItems || null);
+          const gateChanged = Boolean(prev && isListingLocked(prev)) !== isListingLocked(l);
+          const shopChanged = prev?.bookingsEnabled !== l.bookingsEnabled || prev?.name !== l.name || prev?.commerceMode !== l.commerceMode;
+          if (!prev || itemsChanged || gateChanged || shopChanged) {
+            await marketplaceItemsModule.syncEntityMarketplaceItems({
+              entityType: 'listing',
+              directoryId: context.params.dirId,
+              listingId: l.id || l.slug,
+              dirData: afterData,
+              entityData: l
+            }).catch(e => console.warn('syncEntityMarketplaceItems listing warning:', e.message));
+          }
+        }
+      }
+
       await hybridSearch.syncSingleDirectory(context.params.dirId, afterData);
       await hybridSearch.rebuildDirectoryOverview();
 
@@ -2257,6 +2315,21 @@ exports.onBusinessWriteSyncIndex = functions.runWith({ timeoutSeconds: 120 }).fi
     try {
       const beforeData = change.before.exists ? change.before.data() : null;
       const afterData = change.after.exists ? change.after.data() : null;
+
+      if (afterData) {
+        const itemsChanged = JSON.stringify(beforeData?.bookingItems || null) !== JSON.stringify(afterData.bookingItems || null);
+        const gateChanged = Boolean(beforeData && isListingLocked(beforeData)) !== isListingLocked(afterData);
+        const shopChanged = beforeData?.bookingsEnabled !== afterData.bookingsEnabled || beforeData?.name !== afterData.name || beforeData?.commerceMode !== afterData.commerceMode;
+        if (!beforeData || itemsChanged || gateChanged || shopChanged) {
+          await marketplaceItemsModule.syncEntityMarketplaceItems({
+            entityType: 'business',
+            directoryId: '__business__',
+            businessId: context.params.bizId,
+            entityData: afterData
+          }).catch(e => console.warn('syncEntityMarketplaceItems business warning:', e.message));
+        }
+      }
+
       await hybridSearch.syncSingleBusiness(context.params.bizId, afterData);
       await hybridSearch.rebuildDirectoryOverview();
 
@@ -2434,6 +2507,16 @@ Object.assign(exports, {
   extractBusinessDetails: aiBundles.extractBusinessDetails,
   ownerBuildCatalogWithAI: aiBundles.ownerBuildCatalogWithAI
 });
+const marketplaceItemsModule = require('./marketplace-items')({
+  functions,
+  admin,
+  isAdmin,
+  isListingLocked,
+  verifyListingOwnership,
+  markBuildDirty
+});
+
 Object.assign(exports, lifecycleModule.exports);
 Object.assign(exports, workerModule.exports);
 Object.assign(exports, analyticsModule);
+Object.assign(exports, marketplaceItemsModule.exports);

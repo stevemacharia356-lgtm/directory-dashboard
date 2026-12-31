@@ -13,6 +13,293 @@ const VALID_LISTING_SECTIONS = new Set([
 const ALLOWED_FIELD_TYPES = new Set(['text', 'number', 'dropdown', 'checkbox-group']);
 const ALLOWED_BOOKING_TYPES = new Set(['text', 'number', 'date', 'time', 'dropdown', 'textarea']);
 const ALLOWED_COMMERCE_MODES = new Set(['order', 'booking', 'both']);
+const ALLOWED_VIEW_MODES = new Set(['price_list', 'visual_grid', 'service_cards']);
+const ALLOWED_ESTIMATOR_TYPES = new Set(['none', 'bulk_qty', 'nights_stay', 'price_per_unit', 'car_deposit_guide']);
+const RESERVED_NICHE_SLUGS = new Set([
+  'town', 'item', 'shop', 'search', 'marketplace', 'business',
+  'about', 'privacy', 'api', 'admin', 'assets', 'icons',
+  'sw', 'manifest', 'sitemap', 'rss', 'robots'
+]);
+
+const SAFE_THEME_PALETTES = {
+  commodity: { primaryHex: '#1e3a5f', surfaceHex: '#f8fafc', badgeBgHex: '#e0f2fe', badgeTextHex: '#0c4a6e', accentHex: '#ea580c' },
+  visual: { primaryHex: '#0f172a', surfaceHex: '#f8fafc', badgeBgHex: '#fff7ed', badgeTextHex: '#9a3412', accentHex: '#ea580c' },
+  service: { primaryHex: '#065f46', surfaceHex: '#f8fafc', badgeBgHex: '#ecfdf5', badgeTextHex: '#065f46', accentHex: '#0066cc' }
+};
+
+function parseHexRgb(hex) {
+  const m = String(hex || '').trim().match(/^#([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function relativeLuminance(rgb) {
+  const toLinear = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return (0.2126 * toLinear(rgb.r)) + (0.7152 * toLinear(rgb.g)) + (0.0722 * toLinear(rgb.b));
+}
+
+function contrastRatioHex(hexA, hexB) {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a || !b) return 1;
+  const l1 = relativeLuminance(a);
+  const l2 = relativeLuminance(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function ensureAccessibleThemePalette(rawTheme, archetype = 'service') {
+  const fallback = SAFE_THEME_PALETTES[archetype] || SAFE_THEME_PALETTES.service;
+  const src = rawTheme && typeof rawTheme === 'object' ? rawTheme : {};
+  const primaryHex = parseHexRgb(src.primaryHex) && contrastRatioHex(src.primaryHex, '#ffffff') >= 4.5
+    ? src.primaryHex : fallback.primaryHex;
+  const surfaceHex = parseHexRgb(src.surfaceHex) && contrastRatioHex('#0f172a', src.surfaceHex) >= 7.0
+    ? src.surfaceHex : fallback.surfaceHex;
+  let badgeBgHex = parseHexRgb(src.badgeBgHex) ? src.badgeBgHex : fallback.badgeBgHex;
+  let badgeTextHex = parseHexRgb(src.badgeTextHex) ? src.badgeTextHex : fallback.badgeTextHex;
+  if (contrastRatioHex(badgeTextHex, badgeBgHex) < 4.5) {
+    badgeBgHex = fallback.badgeBgHex;
+    badgeTextHex = fallback.badgeTextHex;
+  }
+  const accentHex = parseHexRgb(src.accentHex) && contrastRatioHex(src.accentHex, '#ffffff') >= 3.5
+    ? src.accentHex : fallback.accentHex;
+  return { primaryHex, surfaceHex, badgeBgHex, badgeTextHex, accentHex, contrastChecked: true };
+}
+
+function inferBlueprintArchetype(cleanSlug, nicheName = '', commerceMode = 'booking') {
+  const text = `${String(cleanSlug || '').replace(/-/g, ' ')} ${String(nicheName || '')}`.toLowerCase();
+  if (/\b(car|cars|vehicle|auto|dealer|motors|apartment|apartments|house|land|plot|real estate|property|guesthouse|hotel|bnb|stay|villa|resort|boutique|fashion|shoes|cake|bakery|furniture|electronics|phone|laptop)\b/i.test(text)) {
+    return 'visual';
+  }
+  if (commerceMode === 'order' || /\b(hardware|cement|saruji|mabati|timber|plumbing|agrovet|pharmacy|chemist|supermarket|grocery|spare|parts|supplies|wholesale)\b/i.test(text)) {
+    return 'commodity';
+  }
+  return 'service';
+}
+
+function getDefaultBlueprint(cleanSlug, nicheName = '', commerceMode = 'booking') {
+  const archetype = inferBlueprintArchetype(cleanSlug, nicheName, commerceMode);
+  const text = `${cleanSlug} ${nicheName}`.toLowerCase();
+
+  if (archetype === 'commodity') {
+    return {
+      blueprintVersion: 1,
+      archetype: 'commodity',
+      viewMode: 'price_list',
+      theme: ensureAccessibleThemePalette(null, 'commodity'),
+      scanAnchors: [
+        { key: 'brand', label: 'Brand / Grade', unitHint: '' },
+        { key: 'sizeOrWeight', label: 'Size / Weight', unitHint: '' },
+        { key: 'deliveryAvailable', label: 'Delivery', unitHint: '' }
+      ],
+      itemAttributes: [
+        { key: 'brand', label: 'Brand / Grade', inputType: 'text', options: [], unit: '', filterable: true, comparable: true, requiredForSeo: true },
+        { key: 'sizeOrWeight', label: 'Size / Weight', inputType: 'text', options: [], unit: '', filterable: false, comparable: true, requiredForSeo: true },
+        { key: 'warrantyOrCondition', label: 'Condition / Spec', inputType: 'dropdown', options: ['Brand New', 'Heavy Duty', 'Standard Grade'], unit: '', filterable: true, comparable: true, requiredForSeo: false },
+        { key: 'deliveryAvailable', label: 'Local Delivery', inputType: 'dropdown', options: ['Same-day delivery', 'Pickup only', 'Boda / Pick-up arranged'], unit: '', filterable: true, comparable: true, requiredForSeo: false }
+      ],
+      eliminationFilters: [
+        { key: 'max_price', label: 'Max Budget (KES)', type: 'max_price', attributeKey: 'priceKES', options: [] },
+        { key: 'delivery', label: 'Delivery Option', type: 'attribute', attributeKey: 'deliveryAvailable', options: ['Same-day delivery', 'Pickup only'] }
+      ],
+      compareConfig: { enabled: true, maxItems: 3, highlightDifferences: true, fields: ['priceKES', 'priceUnit', 'brand', 'sizeOrWeight', 'deliveryAvailable'] },
+      estimatorConfig: { type: 'bulk_qty', label: 'Bulk Quantity Cost Estimator', unitLabel: 'units', disclaimer: 'Estimate based on seller unit/tier prices. Confirm transport cost with shop.' },
+      buyerChecklist: [
+        'Confirm exact grade, size, and brand before dispatch or pickup.',
+        'Ask whether boda or pickup transport fee is separate or included.',
+        'Verify the M-Pesa Till or Paybill business name before sending money.'
+      ],
+      practicalGuide: `Compare real unit prices across trusted ${nicheName || 'local'} suppliers, check bulk rates for bigger orders, and pay directly to the seller with 0% extra fees.`
+    };
+  }
+
+  if (archetype === 'visual') {
+    const isStay = /\b(guesthouse|hotel|bnb|stay|apartment|villa|resort)\b/i.test(text);
+    const isCar = /\b(car|cars|vehicle|auto|dealer|motors)\b/i.test(text);
+    return {
+      blueprintVersion: 1,
+      archetype: 'visual',
+      viewMode: 'visual_grid',
+      theme: ensureAccessibleThemePalette(null, 'visual'),
+      scanAnchors: isCar
+        ? [
+            { key: 'year', label: 'Year', unitHint: '' },
+            { key: 'transmission', label: 'Transmission', unitHint: '' },
+            { key: 'fuelType', label: 'Fuel', unitHint: '' },
+            { key: 'mileageKm', label: 'Mileage', unitHint: 'km' }
+          ]
+        : isStay
+          ? [
+              { key: 'maxGuests', label: 'Max Guests', unitHint: 'guests' },
+              { key: 'bedType', label: 'Bed / Setup', unitHint: '' },
+              { key: 'wifiIncluded', label: 'Wi-Fi', unitHint: '' }
+            ]
+          : [
+              { key: 'condition', label: 'Condition', unitHint: '' },
+              { key: 'sizeOrCapacity', label: 'Size / Spec', unitHint: '' },
+              { key: 'deliveryOrViewing', label: 'Availability', unitHint: '' }
+            ],
+      itemAttributes: isCar
+        ? [
+            { key: 'year', label: 'Year of Manufacture', inputType: 'number', options: [], unit: '', filterable: true, comparable: true, requiredForSeo: true },
+            { key: 'transmission', label: 'Transmission', inputType: 'dropdown', options: ['Automatic', 'Manual'], unit: '', filterable: true, comparable: true, requiredForSeo: true },
+            { key: 'fuelType', label: 'Fuel Type', inputType: 'dropdown', options: ['Petrol', 'Diesel', 'Hybrid', 'Electric'], unit: '', filterable: true, comparable: true, requiredForSeo: true },
+            { key: 'mileageKm', label: 'Mileage (km)', inputType: 'number', options: [], unit: 'km', filterable: false, comparable: true, requiredForSeo: false },
+            { key: 'condition', label: 'Registration', inputType: 'dropdown', options: ['Kenyan Used', 'Fresh Import / Duty Paid'], unit: '', filterable: true, comparable: true, requiredForSeo: false }
+          ]
+        : [
+            { key: 'sizeOrCapacity', label: isStay ? 'Room / Unit Capacity' : 'Size / Spec', inputType: 'text', options: [], unit: '', filterable: false, comparable: true, requiredForSeo: true },
+            { key: 'highlights', label: 'Key Features', inputType: 'text', options: [], unit: '', filterable: false, comparable: true, requiredForSeo: true },
+            { key: 'availabilityNote', label: 'Viewing / Check-in', inputType: 'text', options: [], unit: '', filterable: false, comparable: true, requiredForSeo: false }
+          ],
+      eliminationFilters: isCar
+        ? [
+            { key: 'max_price', label: 'Max Budget (KES)', type: 'max_price', attributeKey: 'priceKES', options: [] },
+            { key: 'transmission', label: 'Transmission', type: 'attribute', attributeKey: 'transmission', options: ['Automatic', 'Manual'] },
+            { key: 'fuelType', label: 'Fuel Type', type: 'attribute', attributeKey: 'fuelType', options: ['Petrol', 'Diesel', 'Hybrid'] }
+          ]
+        : [
+            { key: 'max_price', label: 'Max Budget (KES)', type: 'max_price', attributeKey: 'priceKES', options: [] }
+          ],
+      compareConfig: { enabled: true, maxItems: 3, highlightDifferences: true, fields: isCar ? ['priceKES', 'year', 'transmission', 'fuelType', 'mileageKm'] : ['priceKES', 'priceUnit', 'sizeOrCapacity', 'highlights'] },
+      estimatorConfig: isCar
+        ? { type: 'car_deposit_guide', label: 'Illustrative Deposit & Balance Guide', unitLabel: 'months', disclaimer: 'Illustrative math only — not a bank or SACCO loan offer. Confirm exact financing directly with the dealer.' }
+        : isStay
+          ? { type: 'nights_stay', label: 'Stay Nights Total Estimator', unitLabel: 'nights', disclaimer: 'Estimated rate x nights. Confirm seasonal or holiday pricing with the host.' }
+          : { type: 'price_per_unit', label: 'Quantity Total Estimator', unitLabel: 'units', disclaimer: 'Simple price x quantity estimate before delivery.' },
+      buyerChecklist: isCar
+        ? [
+            'Verify the vehicle logbook & ownership on NTSA TIMS before any deposit.',
+            'Inspect the car in person with a trusted mechanic during daylight.',
+            'Never send a reservation deposit before seeing the vehicle and verifying the dealer Till/company name.'
+          ]
+        : [
+            'Inspect real unwatermarked photos and confirm exact location before paying.',
+            'Verify M-Pesa Till/Paybill business name matches the shop name.',
+            'Ask about cancellation, viewing, or delivery terms upfront.'
+          ],
+      practicalGuide: `Browse real photos, compare specs side-by-side, and contact the verified ${nicheName || 'business'} directly via WhatsApp or phone.`
+    };
+  }
+
+  return {
+    blueprintVersion: 1,
+    archetype: 'service',
+    viewMode: 'service_cards',
+    theme: ensureAccessibleThemePalette(null, 'service'),
+    scanAnchors: [
+      { key: 'duration', label: 'Duration / Turnaround', unitHint: '' },
+      { key: 'serviceLocation', label: 'Service Location', unitHint: '' },
+      { key: 'bookingNotice', label: 'Advance Notice', unitHint: '' }
+    ],
+    itemAttributes: [
+      { key: 'duration', label: 'Duration / Turnaround', inputType: 'text', options: [], unit: '', filterable: false, comparable: true, requiredForSeo: true },
+      { key: 'serviceLocation', label: 'Where Service Happens', inputType: 'dropdown', options: ['At Shop / Studio', 'Home / On-site Visit', 'Both Shop & On-site'], unit: '', filterable: true, comparable: true, requiredForSeo: true },
+      { key: 'whatsIncluded', label: "What's Included", inputType: 'text', options: [], unit: '', filterable: false, comparable: true, requiredForSeo: false }
+    ],
+    eliminationFilters: [
+      { key: 'max_price', label: 'Max Budget (KES)', type: 'max_price', attributeKey: 'priceKES', options: [] },
+      { key: 'serviceLocation', label: 'Service Location', type: 'attribute', attributeKey: 'serviceLocation', options: ['At Shop / Studio', 'Home / On-site Visit'] }
+    ],
+    compareConfig: { enabled: true, maxItems: 3, highlightDifferences: true, fields: ['priceKES', 'priceUnit', 'duration', 'serviceLocation'] },
+    estimatorConfig: { type: 'none', label: '', unitLabel: '', disclaimer: '' },
+    buyerChecklist: [
+      'Confirm what materials or parts are included vs charged separately.',
+      'Wait for the provider confirmation before travelling or scheduling.',
+      'Pay directly via cash or verified M-Pesa Till/Paybill after confirming details.'
+    ],
+    practicalGuide: `Check transparent KES service rates, see what is included, and book directly with local ${nicheName || 'professionals'}.`
+  };
+}
+
+function validateMarketplaceBlueprint(rawBp, cleanSlug, nicheName = '', commerceMode = 'booking') {
+  const def = getDefaultBlueprint(cleanSlug, nicheName, commerceMode);
+  if (!rawBp || typeof rawBp !== 'object') return def;
+
+  const viewMode = ALLOWED_VIEW_MODES.has(rawBp.viewMode) ? rawBp.viewMode : def.viewMode;
+  const archetype = ['commodity', 'visual', 'service'].includes(rawBp.archetype) ? rawBp.archetype : def.archetype;
+  const theme = ensureAccessibleThemePalette(rawBp.theme, archetype);
+
+  const scanAnchors = Array.isArray(rawBp.scanAnchors) && rawBp.scanAnchors.length > 0
+    ? rawBp.scanAnchors
+        .filter(a => a && a.key && a.label)
+        .slice(0, 4)
+        .map(a => ({
+          key: String(a.key).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40),
+          label: String(a.label).trim().slice(0, 40),
+          unitHint: String(a.unitHint || '').trim().slice(0, 20)
+        }))
+        .filter(a => a.key && a.label)
+    : def.scanAnchors;
+
+  const itemAttributes = Array.isArray(rawBp.itemAttributes) && rawBp.itemAttributes.length > 0
+    ? rawBp.itemAttributes
+        .filter(a => a && (a.key || a.label))
+        .slice(0, 25)
+        .map(a => {
+          const k = String(a.key || a.label).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 45);
+          const inputType = ['text', 'number', 'dropdown', 'boolean'].includes(a.inputType) ? a.inputType : 'text';
+          const options = Array.isArray(a.options) ? a.options.map(o => String(o || '').trim().slice(0, 50)).filter(Boolean).slice(0, 15) : [];
+          return {
+            key: k,
+            label: String(a.label || k).trim().slice(0, 60),
+            inputType: inputType === 'dropdown' && options.length === 0 ? 'text' : inputType,
+            options,
+            unit: String(a.unit || '').trim().slice(0, 20),
+            filterable: Boolean(a.filterable),
+            comparable: a.comparable !== false,
+            requiredForSeo: Boolean(a.requiredForSeo)
+          };
+        })
+        .filter(a => a.key && a.label)
+    : def.itemAttributes;
+
+  const eliminationFilters = Array.isArray(rawBp.eliminationFilters) && rawBp.eliminationFilters.length > 0
+    ? rawBp.eliminationFilters.slice(0, 5).filter(f => f && f.key && f.label)
+    : def.eliminationFilters;
+
+  const compareConfig = rawBp.compareConfig && typeof rawBp.compareConfig === 'object'
+    ? {
+        enabled: rawBp.compareConfig.enabled !== false,
+        maxItems: 3,
+        highlightDifferences: true,
+        fields: Array.isArray(rawBp.compareConfig.fields) && rawBp.compareConfig.fields.length > 0
+          ? rawBp.compareConfig.fields.map(f => String(f || '').trim()).filter(Boolean).slice(0, 8)
+          : def.compareConfig.fields
+      }
+    : def.compareConfig;
+
+  const estSrc = rawBp.estimatorConfig && typeof rawBp.estimatorConfig === 'object' ? rawBp.estimatorConfig : def.estimatorConfig;
+  const estimatorConfig = {
+    type: ALLOWED_ESTIMATOR_TYPES.has(estSrc.type) ? estSrc.type : def.estimatorConfig.type,
+    label: String(estSrc.label || def.estimatorConfig.label || '').trim().slice(0, 70),
+    unitLabel: String(estSrc.unitLabel || def.estimatorConfig.unitLabel || '').trim().slice(0, 25),
+    disclaimer: String(estSrc.disclaimer || def.estimatorConfig.disclaimer || '').trim().slice(0, 180)
+  };
+
+  const buyerChecklist = Array.isArray(rawBp.buyerChecklist) && rawBp.buyerChecklist.length > 0
+    ? rawBp.buyerChecklist.map(c => String(c || '').trim().slice(0, 160)).filter(Boolean).slice(0, 5)
+    : def.buyerChecklist;
+
+  const practicalGuide = String(rawBp.practicalGuide || def.practicalGuide).trim().slice(0, 320);
+
+  return {
+    blueprintVersion: Math.max(1, Number(rawBp.blueprintVersion) || 1),
+    archetype,
+    viewMode,
+    theme,
+    scanAnchors: scanAnchors.length > 0 ? scanAnchors : def.scanAnchors,
+    itemAttributes: itemAttributes.length > 0 ? itemAttributes : def.itemAttributes,
+    eliminationFilters,
+    compareConfig,
+    estimatorConfig,
+    buyerChecklist,
+    practicalGuide
+  };
+}
 const EXCLUDED_PRICE_KEYWORDS = ['price', 'cost', 'rate', 'fee', 'pricing', 'tariff'];
 
 const CORE_5_GALLERY_CATEGORIES = {
@@ -392,6 +679,8 @@ function validateNicheArtifacts(nicheDoc) {
   const cleanSlug = slugify(nicheDoc.nicheSlug || nicheDoc.nicheName || '');
   if (!cleanSlug) {
     errors.push('nicheSlug is missing.');
+  } else if (RESERVED_NICHE_SLUGS.has(cleanSlug)) {
+    errors.push(`Niche slug "${cleanSlug}" is reserved for system routes.`);
   }
 
   const nicheName = String(nicheDoc.nicheName || toTitleCase(cleanSlug.replace(/-/g, ' '))).trim();
@@ -517,6 +806,13 @@ function validateNicheArtifacts(nicheDoc) {
     warnings.push(`galleryCategories has ${galleryCategories.length} items (recommended 3-8).`);
   }
 
+  const marketplaceBlueprint = validateMarketplaceBlueprint(
+    nicheDoc.marketplaceBlueprint,
+    cleanSlug,
+    nicheName,
+    commerceMode
+  );
+
   const repairedDoc = {
     ...nicheDoc,
     nicheSlug: cleanSlug,
@@ -530,7 +826,8 @@ function validateNicheArtifacts(nicheDoc) {
     },
     bookingFormFields,
     bookingCatalogTemplate,
-    galleryCategories
+    galleryCategories,
+    marketplaceBlueprint
   };
 
   return {
@@ -776,6 +1073,38 @@ Return ONLY one valid JSON object:
   // =========================================================================
   // ONE-TIME COMMERCE UPGRADE FOR EXISTING NICHES (NEVER REPEATS UNLESS FORCED)
   // =========================================================================
+  async function generateMarketplaceBlueprintCore(cleanSlug, displayName, commerceMode = 'booking') {
+    const def = getDefaultBlueprint(cleanSlug, displayName, commerceMode);
+    const prompt = `You are a Kenyan Marketplace UX & Anti-Scam Strategist creating a permanent reusable niche blueprint for "${displayName}" (${commerceMode} mode) in Kenya.
+
+Return ONLY valid JSON matching this schema:
+{
+  "viewMode": "price_list | visual_grid | service_cards",
+  "scanAnchors": [{"key":"camelCase","label":"Short Label","unitHint":""}],
+  "itemAttributes": [{"key":"camelCase","label":"Spec Label","inputType":"text|number|dropdown","options":[],"unit":"","filterable":true,"comparable":true,"requiredForSeo":true}],
+  "buyerChecklist": ["3 practical Kenyan anti-scam buyer checks (e.g. Till/Paybill verification, physical inspection, transport cost)"],
+  "practicalGuide": "2 clear sentences helping a Kenyan buyer compare and buy/book safely."
+}
+
+RULES:
+1. "price_list" for commodity/hardware/spares/groceries; "visual_grid" for cars/stays/real estate/fashion/cakes/electronics; "service_cards" for salons/clinics/repairs.
+2. scanAnchors: 3 to 4 crisp card attributes.
+3. itemAttributes: 3 to 8 niche-specific item specs (NO generic price/name fields).
+4. LOCATION CLARITY: "Hindi" always refers to Hindi town in Lamu County, Kenya. Always write in English.`;
+
+    try {
+      const text = await callAI(prompt, true, null, null, 'content_gen');
+      const match = String(text || '').match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        return validateMarketplaceBlueprint({ ...def, ...parsed, blueprintVersion: 1 }, cleanSlug, displayName, commerceMode);
+      }
+    } catch (err) {
+      console.warn('[niche-engine] marketplaceBlueprint AI fallback:', err.message);
+    }
+    return def;
+  }
+
   async function ensureNicheCommerceBlueprint({ nicheSlug, nicheName = '', forceRegenerate = false }) {
     const cleanSlug = slugify(nicheSlug || nicheName);
     if (!cleanSlug) {
@@ -793,12 +1122,18 @@ Return ONLY one valid JSON object:
     const snap = await nicheRef.get();
     const existing = snap.exists ? snap.data() : null;
 
+    if (RESERVED_NICHE_SLUGS.has(cleanSlug)) {
+      throw new Error(`"${cleanSlug}" is a reserved route slug and cannot be used as a niche.`);
+    }
+
     if (
       existing &&
       !forceRegenerate &&
       ALLOWED_COMMERCE_MODES.has(existing.commerceMode) &&
       existing.commerceLabels &&
       existing.commerceUpgradedAt &&
+      existing.marketplaceBlueprint &&
+      Number(existing.marketplaceBlueprint.blueprintVersion) >= 1 &&
       Array.isArray(existing.bookingFormFields) &&
       existing.bookingFormFields.length > 0 &&
       existing.bookingCatalogTemplate &&
@@ -810,6 +1145,7 @@ Return ONLY one valid JSON object:
         commerceLabels: existing.commerceLabels,
         bookingFormFields: existing.bookingFormFields,
         bookingCatalogTemplate: existing.bookingCatalogTemplate,
+        marketplaceBlueprint: existing.marketplaceBlueprint,
         fromCache: true
       };
     }
@@ -847,6 +1183,15 @@ Return ONLY one valid JSON object:
       };
     }
 
+    const marketplaceBlueprint = (
+      existing &&
+      !forceRegenerate &&
+      existing.marketplaceBlueprint &&
+      Number(existing.marketplaceBlueprint.blueprintVersion) >= 1
+    )
+      ? validateMarketplaceBlueprint(existing.marketplaceBlueprint, cleanSlug, displayName, result.commerceMode)
+      : await generateMarketplaceBlueprintCore(cleanSlug, displayName, result.commerceMode);
+
     await nicheRef.set({
       nicheSlug: cleanSlug,
       nicheName: displayName,
@@ -854,6 +1199,7 @@ Return ONLY one valid JSON object:
       commerceLabels: result.commerceLabels,
       bookingFormFields: result.bookingFormFields,
       bookingCatalogTemplate: result.bookingCatalogTemplate,
+      marketplaceBlueprint,
       commerceUpgradedAt: nowIso,
       updatedAt: nowIso
     }, { merge: true });
@@ -862,6 +1208,7 @@ Return ONLY one valid JSON object:
 
     return {
       ...result,
+      marketplaceBlueprint,
       fromCache: false
     };
   }
@@ -890,6 +1237,8 @@ Return ONLY one valid JSON object:
       const needsSafeBackfill = (
         !existing.commerceMode ||
         !existing.commerceLabels ||
+        !existing.marketplaceBlueprint ||
+        !Number(existing.marketplaceBlueprint.blueprintVersion) ||
         !Array.isArray(existing.bookingFormFields) || existing.bookingFormFields.length === 0 ||
         !Array.isArray(existing.galleryCategories) || existing.galleryCategories.length === 0 ||
         (Array.isArray(existing.fields) && existing.fields.some(f => f && !f.nicheSpecificKey))
@@ -904,6 +1253,7 @@ Return ONLY one valid JSON object:
           bookingFormFields: repaired.bookingFormFields,
           bookingCatalogTemplate: repaired.bookingCatalogTemplate,
           galleryCategories: repaired.galleryCategories,
+          marketplaceBlueprint: repaired.marketplaceBlueprint,
           updatedAt: new Date().toISOString()
         }, { merge: true });
         cachedNicheList = null;
@@ -917,6 +1267,7 @@ Return ONLY one valid JSON object:
         fields: validation.repairedDoc.fields,
         layout: validation.repairedDoc.layout,
         galleryCategories: validation.repairedDoc.galleryCategories,
+        marketplaceBlueprint: validation.repairedDoc.marketplaceBlueprint,
         isNew: false,
         matchType: existing.matchType,
         warnings: validation.warnings
@@ -928,6 +1279,9 @@ Return ONLY one valid JSON object:
     if (!cleanSlug) {
       throw new Error('Invalid niche name.');
     }
+    if (RESERVED_NICHE_SLUGS.has(cleanSlug)) {
+      throw new Error(`"${displayName}" is a reserved system name. Please enter a specific business category (for example, "Hardware Store" instead of "Shop").`);
+    }
 
     const fields = await generateNicheFieldsCore(displayName);
     const [layout, bookingRes, galleryCategories] = await Promise.all([
@@ -935,6 +1289,7 @@ Return ONLY one valid JSON object:
       generateBookingArtifactsCore(displayName, fields, cleanSlug),
       generateGalleryCategoriesCore(cleanSlug, displayName)
     ]);
+    const marketplaceBlueprint = await generateMarketplaceBlueprintCore(cleanSlug, displayName, bookingRes.commerceMode);
 
     const nowIso = new Date().toISOString();
     const candidateDoc = {
@@ -947,6 +1302,7 @@ Return ONLY one valid JSON object:
       bookingFormFields: bookingRes.bookingFormFields,
       bookingCatalogTemplate: bookingRes.bookingCatalogTemplate,
       galleryCategories,
+      marketplaceBlueprint,
       validatorWarnings: [],
       createdByWorkerUid: createdByWorkerUid || null,
       workerSource: workerSource || null,
@@ -1016,11 +1372,13 @@ Return ONLY one valid JSON object:
   }
 
   return {
+    RESERVED_NICHE_SLUGS,
     slugify,
     toTitleCase,
     normalizeNicheMatchKey,
     inferCommerceModeHeuristic,
     buildCommerceLabels,
+    validateMarketplaceBlueprint,
     findMatchingNiche,
     validateNicheArtifacts,
     ensureNicheCommerceBlueprint,

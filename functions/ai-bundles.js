@@ -1,11 +1,16 @@
 // AI Content Bundles (3-in-1 & 2-in-1), URL/Text Auto-Filler, 3-Way AI Catalog Importer & 6-Provider Router Wrapper
 const {
   lookupKenyaCounty,
+  normalizeKenyaLocation,
   isHindiLocation,
   parseGoogleMapsUrl,
   resolveGoogleMapUrl,
   fetchSafePublicWebpage
 } = require('./utils-geo');
+const {
+  normalizeSpacingHygiene,
+  restoreBrandCasing
+} = require('./utils-proofread');
 
 function slugify(str) {
   return String(str || '')
@@ -423,8 +428,10 @@ Return ONLY valid JSON:
     const rawAi = await callTaskRoutedAI('moderation_typo', prompt, { isJson: true, timeoutMs: 25000 });
     const parsed = parseJsonObjectSafe(rawAi) || {};
 
-    const extractedLocation = String(parsed.location || '').trim().slice(0, 80);
-    const autoCounty = extractedLocation ? lookupKenyaCounty(extractedLocation) : '';
+    const rawLoc = String(parsed.location || '').trim().slice(0, 80);
+    const locNorm = rawLoc ? normalizeKenyaLocation(rawLoc) : null;
+    const extractedLocation = locNorm ? locNorm.townDisplay : '';
+    const autoCounty = locNorm ? (locNorm.county || lookupKenyaCounty(extractedLocation)) : '';
 
     const cleanSocials = {
       facebook: String(parsed.socialLinks?.facebook || preExtractedSocials.facebook || '').trim().slice(0, 250),
@@ -507,7 +514,7 @@ Return ONLY valid JSON:
     for (let i = 0; i < rawItems.length; i++) {
       const it = rawItems[i];
       if (!it || typeof it !== 'object') continue;
-      const name = String(it.name || it.item || it.product || '').trim().slice(0, 100);
+      const name = restoreBrandCasing(normalizeSpacingHygiene(String(it.name || it.item || it.product || ''), 'title')).slice(0, 100);
       if (!name) continue;
       const dedupeKey = name.toLowerCase();
       if (seen.has(dedupeKey)) continue;
@@ -519,7 +526,7 @@ Return ONLY valid JSON:
 
       const category = String(it.category || fallbackCat).trim().slice(0, 60) || fallbackCat;
       const priceUnit = String(it.priceUnit || it.unit || fallbackUnit).trim().slice(0, 40) || fallbackUnit;
-      const description = String(it.description || '').replace(/!+/g, '.').trim().slice(0, 220);
+      const description = restoreBrandCasing(normalizeSpacingHygiene(String(it.description || '').replace(/!+/g, '.'), 'prose')).slice(0, 220);
 
       clean.push({
         id: `imp-${Date.now().toString(36)}-${i}`,
@@ -554,7 +561,7 @@ ${JSON.stringify(batchItems.map(i => ({
 })))}
 
 STRICT E-E-A-T & QUALITY RULES:
-1. Keep the EXACT item names (fix only obvious spelling/capitalization errors) and EXACT KES numeric prices.
+1. Keep the EXACT item names (preserve Swahili/Kenyan terms like kuku choma, nyama choma, kinyozi, mabati, saruji, mitumba, posho mill, mahamri, mutura, boda boda, jua kali, fundi, duka and brand casing like iPhone, M-Pesa, Wi-Fi, 4WD, KES) and EXACT KES numeric prices.
 2. Assign the cleanest "category" (1-4 words) and natural Kenyan "priceUnit" (e.g., "per 50kg bag", "per piece", "per kg", "per plate", "per session", "per night").
 3. Write a concise, trustworthy "description" (70 to 180 characters, plain text, NO exclamation marks):
    - Describe what the item is and its practical use/grade/portion clearly for a buyer.

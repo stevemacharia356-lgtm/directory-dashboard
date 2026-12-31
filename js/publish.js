@@ -52,15 +52,24 @@ async function loadBuildStatus() {
   const content = document.getElementById('content');
   if (!content) return;
 
-  content.innerHTML = '<h2>Build Status</h2><div style="margin-bottom:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;"><button class="btn-primary" id="btnPublishAll" onclick="triggerPublish(this)" style="width:auto;">🚀 Publish All Changes</button><button class="btn-secondary" onclick="loadBuildStatus()" style="width:auto;">↻ Refresh Status</button></div><div id="dirtyFlagStatusCard" style="margin-bottom:1rem;"></div><div id="buildStatusContent" class="card"><p>Loading build status...</p></div>';
+  content.innerHTML = '<h2>Build Status</h2><div style="margin-bottom:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;"><button class="btn-primary" id="btnPublishAll" onclick="triggerPublish(this)" style="width:auto;">🚀 Publish All Changes</button><button class="btn-secondary" onclick="loadBuildStatus()" style="width:auto;">↻ Refresh Status</button></div><div id="dirtyFlagStatusCard" style="margin-bottom:1rem;"></div><div id="buildStatusContent" class="card"><p>Loading build status...</p></div><div class="card" style="margin-top:1rem;"><h3 style="margin-top:0;">Phase 1 Data & Search Maintenance</h3><p style="font-size:0.86rem; color:#475569; margin-bottom:0.75rem;">Safely sync embedded catalogs into scalable <code>marketplaceItems</code> (legacy data preserved) or refresh the full-coverage AI overview map.</p><div style="display:flex; gap:0.5rem; flex-wrap:wrap;"><button type="button" class="btn-secondary" style="width:auto;" onclick="runMarketplaceMigrationAdmin(this)">📦 Migrate Catalogs → marketplaceItems</button><button type="button" class="btn-secondary" style="width:auto;" onclick="runIndexRebuildAdmin(this)">🧠 Rebuild Overview &amp; Search Index</button><button type="button" class="btn-secondary" style="width:auto;" onclick="runBackupNowAdmin(this)">💾 Backup Firestore Now</button></div><div id="maintStatusBox" style="margin-top:0.75rem; font-size:0.85rem; color:#334155;"></div></div>';
 
   // Load Firestore system/build_status
   try {
     const bSnap = await db.collection('system').doc('build_status').get();
     const bData = bSnap.exists ? bSnap.data() : {};
     const isDirty = bData.dirty === true;
-    const lastDeployed = bData.lastDeployedAt
-      ? new Date(bData.lastDeployedAt).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })
+    const parseAnyDate = (v) => {
+      if (!v) return null;
+      if (typeof v.toDate === 'function') return v.toDate();
+      if (typeof v.seconds === 'number') return new Date(v.seconds * 1000);
+      if (typeof v._seconds === 'number') return new Date(v._seconds * 1000);
+      const d = new Date(v);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const depDate = parseAnyDate(bData.lastDeployedAt);
+    const lastDeployed = depDate
+      ? depDate.toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })
       : 'Not yet recorded';
     const lastDirtyAt = bData.lastDirtyAt
       ? new Date(bData.lastDirtyAt).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi' })
@@ -105,5 +114,66 @@ async function loadBuildStatus() {
     }
   } catch (error) {
     document.getElementById('buildStatusContent').innerHTML = '<p>Could not load build status. Check your internet connection.</p>';
+  }
+}
+
+async function runMarketplaceMigrationAdmin(btn) {
+  const box = document.getElementById('maintStatusBox');
+  const orig = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Migrating catalogs...'; }
+  if (box) box.textContent = 'Scanning directories and businesses into marketplaceItems...';
+  try {
+    const fn = functions.httpsCallable('adminMigrateMarketplaceItems');
+    const res = await fn({});
+    const d = res.data || {};
+    if (box) {
+      box.innerHTML = '✅ <strong>Migration Complete:</strong> ' +
+        (d.directoriesScanned || 0) + ' directories & ' +
+        (d.businessesScanned || 0) + ' businesses scanned • <strong>' +
+        (d.totalItemsSynced || 0) + '</strong> items synced (' +
+        (d.seoEligibleCount || 0) + ' SEO-ready).';
+    }
+  } catch (err) {
+    if (box) box.innerHTML = '❌ Migration error: ' + escapePubHtml(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
+  }
+}
+
+async function runIndexRebuildAdmin(btn) {
+  const box = document.getElementById('maintStatusBox');
+  const orig = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Rebuilding index...'; }
+  if (box) box.textContent = 'Rebuilding full-coverage overview and searchIndex...';
+  try {
+    const fn = functions.httpsCallable('rebuildSemanticIndex');
+    const res = await fn({});
+    const d = res.data || {};
+    if (box) {
+      box.innerHTML = '✅ <strong>Search &amp; Overview Rebuilt:</strong> ' +
+        (d.count || 0) + ' directories • ' +
+        (d.listingsIndexed || 0) + ' listings • ' +
+        (d.businessesIndexed || 0) + ' businesses indexed.';
+    }
+  } catch (err) {
+    if (box) box.innerHTML = '❌ Index rebuild error: ' + escapePubHtml(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
+  }
+}
+
+async function runBackupNowAdmin(btn) {
+  const box = document.getElementById('maintStatusBox');
+  const orig = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Starting backup...'; }
+  try {
+    const fn = functions.httpsCallable('adminRunBackupNow');
+    const res = await fn({});
+    const d = res.data || {};
+    if (box) box.innerHTML = '✅ <strong>Backup started:</strong> ' + escapePubHtml(d.backupPath || d.status || 'Queued');
+  } catch (err) {
+    if (box) box.innerHTML = '❌ Backup error: ' + escapePubHtml(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
   }
 }

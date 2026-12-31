@@ -1,16 +1,23 @@
-# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V5.5 (PHASE 0A COMPLETE: DEEPSEEK #1 AI ROUTING, BANNER PIXEL FIT, TOWNCOORDS LOCK & DAILY BACKUPS)
+# KNOWLEDGE.md — KEDIRECTORY DASHBOARD V5.6 (PHASE 0B COMPLETE: ADMIN PWA, BRANDED PNG ICONS, NETWORK-FIRST SW & OFFLINE BANNER)
 
 PROJECT OVERVIEW
 Vanilla JS mobile-friendly Admin Dashboard and Firebase Cloud Functions backend for managing Kedirectory directory listings, standalone business pages, self-created business submissions, marketing-worker pages, ownership claims, annual subscriptions, customer bookings/orders, SMS wallets, automated lifecycle/M-Pesa/Admin SMS alerts, automated daily Firestore backups, Hybrid AI Search & Marketplace Shopkeeper Brain, and Ecosystem Analytics & Page Health. Connects to the same Firebase project (`directory-engine-7a41f`) as the Owner Dashboard (`owners.kedirectory.co.ke`), Worker App (`employee.kedirectory.co.ke`), and the Public Astro SSG Engine (`kedirectory.co.ke`).
 Admin Dashboard URL: `https://admin-dashboard-dc821.web.app`
 
 TECH STACK & RUNTIME
-- Frontend: Vanilla HTML/CSS/JS + Firebase JS SDK v10.12.0 (Auth, Firestore, Storage, Functions) on Firebase Hosting
+- Frontend: Vanilla HTML/CSS/JS + PWA (`manifest.webmanifest`, `sw.js`, `js/pwa.js`, PNG app icon set) + Firebase JS SDK v10.12.0 (Auth, Firestore, Storage, Functions) on Firebase Hosting
 - Backend: Firebase Cloud Functions (Node.js 22 runtime, `firebase-functions ^4.9.0`, `firebase-admin ^12.7.0`, 86 exported functions across `functions/index.js`, `functions/hybrid-search.js`, `functions/booking-wallet.js`, `functions/self-creation.js`, `functions/utils-geo.js`, `functions/utils-banner.js` [helper module], `functions/niche-engine.js`, `functions/ai-bundles.js`, `functions/lifecycle.js`, `functions/worker.js`, and `functions/analytics.js`)
 - Image Processing & Branded Banners: `sharp ^0.35.3` (auto-orient + resize + WebP conversion), `@resvg/resvg-js` (SVG rasterizer), `dejavu-fonts-ttf` (`DejaVuSans.ttf` & `DejaVuSans-Bold.ttf` bundled TrueType fonts for Linux Cloud Functions — zero tofu boxes)
 - Databases & Storage: Cloud Firestore (4 Vector Indexes + 5 Composite Indexes), Primary Bucket (`directory-engine-7a41f.firebasestorage.app`), Secondary Image Bucket (`kedirectory-images.firebasestorage.app`), Private Daily Firestore Backup Bucket (`directory-engine-7a41f-firestore-backup`)
 
-ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 / MOBILE POLISH V4.8 / ANALYTICS V4.9 / V5.0 / V5.4)
+PROGRESSIVE WEB APP (PWA) & SMART OFFLINE SHELL (PHASE 0B — V5.6)
+- **Branded PNG Icon Set (`icons/`):** Generated via `sharp` (temporary `generate-pwa-icons.js` verified & removed) — deep indigo `#1e1b4b` KE Admin badge with sky accent dot & `ADMIN` pill: `icon-192.png` (192×192), `icon-512.png` (512×512), `icon-maskable-512.png` (512×512 full-bleed safe zone), `apple-touch-icon.png` (180×180 opaque iOS icon).
+- **Manifest (`manifest.webmanifest`):** `id: '/admin-app'`, `name: 'Kedirectory Admin'`, `short_name: 'KE Admin'`, `start_url: '/dashboard.html'`, `scope: '/'`, `display: 'standalone'`, `orientation: 'portrait-primary'`, `theme_color: '#1e1b4b'`, `background_color: '#f8fafc'`, referencing `any` + `maskable` icons.
+- **Network-First Service Worker (`sw.js`, cache `'ke-admin-shell-v1'`):** Pre-caches app shell (`index.html`, `dashboard.html`, `css/styles.css`, all `js/*.js` incl. `js/pwa.js`, `manifest.webmanifest`, and `icons/*.png`). Uses Network-First with cached-page/shell + inline offline fallback HTML (never Chrome's dinosaur) for HTML navigations and JS/CSS, and Stale-While-Revalidate for `/icons/` and `/manifest.webmanifest`. Explicitly bypasses `/sw.js`, `/__/`, `/api/`, POST requests, and all cross-origin Firebase/Cloud Functions/Firestore calls.
+- **Offline Banner & Snapshot Manager (`js/pwa.js`):** Registers `/sw.js`, displays calm amber top banner (`"You are offline — showing saved info. Turn on mobile data or Wi-Fi to load latest updates or send orders."`), pauses live mutation/submit buttons while offline (`data-ke-offline-paused="1"`) without disabling navigation tabs/drawers, saves read-only `#content` snapshot in `localStorage` (`ke_admin_last_snapshot_v1`), restores snapshot if loaded offline with empty/loading view, and seamlessly refreshes via `window.renderView(tab)` + `window.loadAdminNotifications(false)` on reconnect with green toast. Admin UI intentionally has no intrusive install bar (native Chrome WebAPK install only, verified installed on desktop).
+- **HTML & Hosting Updates:** `index.html` and `dashboard.html` include `theme-color`, `apple-mobile-web-app-*`, `manifest.webmanifest`, `icon-192.png`, `apple-touch-icon.png`, and `js/pwa.js` (`dashboard.html` also exposes `window.renderView = renderView`). `firebase.json` adds `*.md` to `ignore`, `X-Robots-Tag: noindex, nofollow`, `/sw.js` `Cache-Control: no-cache, no-store, must-revalidate`, `/manifest.webmanifest` `Content-Type: application/manifest+json` (`max-age=3600`), and `**/*.html` `no-cache, no-store, must-revalidate`.
+
+ADMIN DASHBOARD TABS & GLOBAL ALERTS (FRONTEND UI — V4.7 / MOBILE POLISH V4.8 / ANALYTICS V4.9 / V5.0 / V5.4 / V5.6)
 - **Mobile & Responsive Header (`dashboard.html`, `css/styles.css`):** Two-row sticky header separating `.header-top` (back button, title, `#adminAlertBellBtn` with readable `#f1f5f9`/`#0f172a` contrast, and `.nav-logout-btn`) from `.dashboard-nav` (9 section pills that wrap cleanly on desktop and scroll horizontally with `scroll-snap-type` + `scrollIntoView` active centering on `<= 768px` with zero clipped text). Preserves initial `#hash` tab on page reload (`normalizeAdminTabName`), `.tabs` / `.tab.active` uses `overflow-y: hidden` + `inset` underline to prevent sub-tab vertical scrollbars, and `html, body` uses `overflow-x: clip` to keep sticky headers working without horizontal page wobble.
 - **Header Notification Bell & Live Alerts Drawer (`dashboard.html`):** `#adminAlertBellBtn` + live unread badge `#adminAlertBadge` polling `adminListNotifications({ limit: 50 })` every 60s when visible. Slide-over `#adminAlertsDrawer` displays unread highlights, `SMS Sent` pills, 1-tap tab jump (`openAlertActionTab` normalizes `'wallet' → 'wallets'` and `'overview' → 'directories'`), 1-tap WhatsApp outreach (`openCustomWhatsApp`) when `ownerPhone` is present, external live link (`View ↗`), single/bulk mark-read (`adminMarkNotificationRead`), and an **⚙ SMS Settings** panel (`adminGetAlertSettings` / `adminSaveAlertSettings` — TalkSasa direct Admin SMS ON by default to `+254741986556`, backend `DEFAULT_ADMIN_SMS_EVENTS` and frontend `ADMIN_ALERT_EVENT_LABELS` both have all 11 events including `'hot_lead_milestone'`, zero SMS wallet required).
 1. **Directories (`js/directories.js`, `js/listings.js`)** —
@@ -59,7 +66,6 @@ FIRESTORE DATA MODEL & COLLECTIONS (25 COLLECTIONS)
 23. `analyticsTotals/{entityKey}` — Pre-aggregated all-time traffic & lead counters (`dir__{dirId}__{listingId}`, `biz__{bizId}`, `hub__{dirId}`, `site__home`, `site__global`; fields: `entityKey`, `entityType`, `directoryId`, `listingId`, `businessId`, `slug`, `name`, `nicheSlug`, `nicheDisplay`, `locationSlug`, `locationDisplay`, `ownerUid`, `createdByWorkerUid`, `views`, `callClicks`, `whatsappClicks`, `mapClicks`, `websiteClicks`, `bookClicks`, `chatOpens`, `chatMessages`, `bookingsSubmitted`, `hotLead5AlertSent`, `hotLead5AlertSentAt`, `hotLead5Count`, `lastEventAt`, `updatedAt`). Server-only (`allow read, write: if false`).
 24. `analyticsDaily/{YYYY-MM-DD__{entityKey}}` — Daily EAT (`Africa/Nairobi`) pre-aggregated counters plus `${YYYY-MM-DD}__SITE` global daily rollup (`date`, `month`, `entityKey`, `entityType`, `directoryId`, `listingId`, `businessId`, `ownerUid`, `createdByWorkerUid`, `views`, `callClicks`, `whatsappClicks`, `mapClicks`, `websiteClicks`, `bookClicks`, `chatOpens`, `chatMessages`, `bookingsSubmitted`, `updatedAt`). Indexed by `(entityKey ASC, date ASC)`. Server-only (`allow read, write: if false`).
 25. `townCoords/{cacheKey}` — Permanent server-side cache of unlimited Kenyan town/trading center GPS coordinates resolved via free OpenStreetMap Nominatim (`town`, `county`, `lat`, `lng`, `matchedPlace`, `source: 'osm_nominatim'`, `updatedAt`). Explicitly locked server-only (`allow read, write: if false;`) in `firestore.rules` and written strictly via Admin SDK inside `functions/utils-geo.js`.
-
 HYBRID AI SEARCH, MARKETPLACE SHOPKEEPER AI & URL ROUTING (V5.2 / V5.5)
 Module: `functions/hybrid-search.js`
 - **Phase 0A Task Routing & AI Cost Protection (V5.5):** `TASK_CHAINS` puts **DeepSeek (`deepseek-flash`, DeepSeek-V4.1-Flash-1214)** #1 across **ALL 5 chains** (`query_rewrite`, `chat_reply`, `content_gen`, `moderation_typo`, `vision`), passing `extraBody: { reasoning_effort: 'low' }` exclusively on DeepSeek `query_rewrite` (4200ms timeout) and `moderation_typo` calls for fast sub-second responses without touching OpenAI/Groq/Mistral fallback calls. #2 Gemini backup upgraded off deprecated `gemini-3.5-flash` to `gemini-3.5-flash-lite` (fast text/chat) and `gemini-3.8-flash` (vision/heavy). Vector embeddings remain on `gemini-embedding-001` (`768` dims).
@@ -113,19 +119,21 @@ Module: `functions/analytics.js`
 - **Deterministic Page Health Score (`computePageHealth`, 0–100):** Evaluates contacts, photos (`+12` real uploaded cover vs **`+6` auto `generated_banner`**; worker mode `+8` vs `+4`), map pin (`+10` `'exact_pin'` vs **`+5` `'town_center'`**), directions, summary, niche fields, owner story, website/socials, standing, and online shop/booking catalog.
 - **Scoped Callables:** `adminGetAnalytics`, `ownerGetAnalytics`, `workerGetAnalytics`.
 
-SECURITY & HARDENING ARCHITECTURE (V3.6 / V4.5 / V4.8 / V5.0 / V5.2 / V5.3 / V5.5)
+SECURITY & HARDENING ARCHITECTURE (V3.6 / V4.5 / V4.8 / V5.0 / V5.2 / V5.3 / V5.5 / V5.6)
 Identity & Admin Authority:
 - Fixed Master Admin UID: `HeFAnMcMYmezlygWylwOSga7OEv1` | Email: `stevemacharia356@gmail.com`
 - `isAdmin()` checks custom claim `admin == true` with UID fallback in `firestore.rules`, `storage.rules`, and `functions/index.js`.
 Firestore Rules (`firestore.rules` — all 25 collections explicitly ruled; `townCoords/{cacheKey}` explicitly locked `allow read, write: if false;`) & Storage Rules (`storage.rules` — Admin-only write, owners/workers upload via Cloud Functions to `kedirectory-images` with `sharp` WebP).
 Cloud Functions Security:
 - `isAdmin(context)` on all Admin callables; `verifyListingOwnership` on `ownerBuildCatalogWithAI` (`15/hr` rate limit, `6 MB` image cap) & `saveListingCommerceMode`; `requireActiveWorker` on Worker callables; `trackAnalyticsEvent` origin/bot/dedup guards; `extractBusinessDetails` SSRF DNS-IP validation; `resolveMapLink` Maps-domain guard; `textbeeMpesaWebhook` timing-safe secret check.
+Hosting Hardening (`firebase.json`, V5.6): `X-Robots-Tag: noindex, nofollow`, `*.md` ignored from Hosting deploy, `no-cache, no-store, must-revalidate` on `/sw.js`, JS, CSS, and HTML.
 
 STANDING, TRIAL, PAYMENT & DRAFT SYSTEM (V3.6 — Phase A / V4.5 / V4.7 / V5.3)
 Canonical Lock Rule (`isListingLocked(listing, now)`): Unclaimed (`verified !== true`) → `false`; `actionsLocked === true` → `true`; `actionsLocked === false` → unlocked unless `actionsUnlockedUntil` expired; `actionsLocked == null` → **45-day `trialEndsAt`** decides (Day 42 reminder = 3 days before expiry in `runDailyLifecycleChecks`).
 Welcome SMS Gift (`creditWelcomeSmsIfEligible` in `functions/lifecycle.js`): Atomically credits **`WELCOME_SMS_COUNT = 20`** free SMS alerts (`20 * smsPriceKES`, logged in `walletTransactions`) ONCE per owner wallet (guarded by `welcomeSmsCredited: true` on `wallets/{ownerUid}`) on **both `adminApproveClaim` AND `adminApproveListingSubmission`**.
 Default Annual Subscription Price (`DEFAULT_ANNUAL_PRICE_KES = 2000`).
 Draft Mode (`runOwnerUpdatePipeline`): Saves edits into `draft` when locked (keeping `thumbnail`/`thumbnailAlt` live). Updating coordinates via `sanitizeOwnerUpdatePayload` tags `coordinatesSource: 'exact_pin'`. Saving a real non-generated `thumbnail` via `applyOwnerUpdateAndAI` or both locked/draft paths (`businesses` and `listings`) in `runOwnerUpdatePipeline` sets `thumbnailSource: 'uploaded'` server-side (while `thumbnailSource` remains blocked from arbitrary client input in `sanitizeOwnerUpdatePayload`).
+
 COMPLETE CLOUD FUNCTIONS INVENTORY (86 DEPLOYED)
 Core & AI (`functions/index.js` — 27 core/triggers + 2 Marketplace helpers; `callDeepSeek` defaults to `deepseek-flash` w/ safe `functions.config()` fallback; `callGemini` upgraded off deprecated `gemini-3.5-flash` to `gemini-3.5-flash-lite` text / `gemini-3.8-flash` vision):
 1. `processImage` (Storage `onFinalize`) — Legacy `-raw.` thumbnail/hero WebP processor.
@@ -236,10 +244,13 @@ RUNTIME CONFIG & SECRETS (`functions.config()` / ENV)
 
 FOLDER STRUCTURE
 directory-dashboard/
-├── index.html — Admin login page
-├── dashboard.html — Main dashboard (2-row responsive header, 9 nav tabs + Header Notification Bell + Live Alerts Drawer + SMS Alert Settings [all 11 events incl. `hot_lead_milestone`] + #hash persistence)
+├── index.html — Admin login page (PWA meta tags, manifest, icons, `js/pwa.js`)
+├── dashboard.html — Main dashboard (PWA meta tags, manifest, icons, `js/pwa.js`, `window.renderView`, 2-row responsive header, 9 nav tabs + Header Notification Bell + Live Alerts Drawer + SMS Alert Settings [all 11 events incl. `hot_lead_milestone`] + #hash persistence)
+├── manifest.webmanifest — KE Admin PWA web app manifest (`#1e1b4b`, `start_url: '/dashboard.html'`)
+├── sw.js — Network-First Service Worker (`ke-admin-shell-v1`, offline fallback HTML, bypasses Firebase/Cloud Functions/APIs)
+├── icons/ — Branded PNG app icon set (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`)
 ├── css/styles.css — Responsive dashboard styles (desktop & horizontally scrollable mobile pill nav, overflow-x: clip, clean sub-tabs, and `.an-*` mobile/desktop Analytics & SVG Chart styles)
-├── js/ — `firebase-config.js`, `auth.js`, `utils.js`, `form-engine.js`, `image-upload.js`, `directories.js`, `listings.js`, `business.js`, `publish.js`, `claims.js`, `payments.js`, `bookings.js`, `wallet.js`, `workers.js`, `analytics.js`
+├── js/ — `firebase-config.js`, `auth.js`, `utils.js`, `form-engine.js`, `image-upload.js`, `directories.js`, `listings.js`, `business.js`, `publish.js`, `claims.js`, `payments.js`, `bookings.js`, `wallet.js`, `workers.js`, `analytics.js`, `pwa.js` (SW registration, calm amber offline banner, button pause, read-only snapshot & reconnect refresh)
 ├── functions/index.js — 27 Core functions/triggers + 2 Marketplace helpers + wires all modules (`DEFAULT_ANNUAL_PRICE_KES = 2000`, 45-day trial + 20 free welcome SMS on claims, `coordinatesSource: 'exact_pin'`, `thumbnailSource: 'uploaded'` server-side on real owner cover uploads, `GITHUB_TOKEN` env support, `callGemini` `gemini-3.5-flash-lite`/`gemini-3.8-flash`)
 ├── functions/hybrid-search.js — Pre-computed Hybrid Search Index (`catalogItems`, `commerceMode`, `paymentSummary`), 5-provider AI task router (`deepseek-flash` #1 across all 5 chains w/ `reasoning_effort: 'low'` on fast tasks, `gemini-3.5-flash-lite`/`gemini-3.8-flash` backup), Query Rewriter, Zero-Read Intent Gate, `answerHomepageQuery`, and `answerMarketplaceQuery` (Shopkeeper Salesperson AI)
 ├── functions/booking-wallet.js — 14 Booking, Visual Catalog, Direct Payments, Rules, 30-Day Tracker, Wallet, Statement & Multi-Provider SMS Cloud Functions (100% untouched)
@@ -253,11 +264,11 @@ directory-dashboard/
 ├── functions/analytics.js — 4 Analytics & Page Health Cloud Functions (w/ 5-lead Hot Lead Milestone alerts incl. `chatOpens`, partial health points for `town_center` & `generated_banner`, hardened standalone matching)
 ├── functions/package.json — Includes `sharp ^0.35.3`, `@resvg/resvg-js`, `dejavu-fonts-ttf`
 ├── functions/serviceAccountImages.json — Private key for `kedirectory-images` (gitignored!)
-├── firebase.json — Hosting + Firestore (`rules` + `indexes`) + Storage rules config
+├── firebase.json — Hosting (`*.md` ignored, `X-Robots-Tag: noindex, nofollow`, `/sw.js` + HTML/JS/CSS no-cache, `/manifest.webmanifest` content-type) + Firestore (`rules` + `indexes`) + Storage rules config
 ├── firestore.rules — Hardened security rules (all 25 collections explicitly ruled incl. server-only `townCoords`)
 ├── firestore.indexes.json — 4 Firestore Vector Indexes (`768` dims, `flat`) on `searchIndex` + 5 Composite Indexes
 ├── storage.rules — Admin-only write Storage rules
-└── DASHBOARD-KNOWLEDGE.md — This file (V5.5)
+└── DASHBOARD-KNOWLEDGE.md — This file (V5.6)
 
 OPERATIONAL NOTES
 - Deploy timeout on flaky/IPv6 networks: run `set NODE_OPTIONS=--dns-result-order=ipv4first` before deploying.

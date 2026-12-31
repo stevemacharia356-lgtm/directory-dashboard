@@ -23,6 +23,14 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    // MARKETPLACE ITEMS: Scalable top-level catalog collection (Phase 1).
+    // Public catalog items only (no PII/customer data). Enables lightweight
+    // live stock checks & Owner reads while all owner writes go via Cloud Functions.
+    match /marketplaceItems/{itemId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
     match /nicheFields/{nicheSlug} {
       allow read: if true;
       allow write: if isAdmin();

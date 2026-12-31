@@ -1128,13 +1128,138 @@ function createGeoFunctions({ functions }) {
   return { resolveMapLink };
 }
 
+// Nationwide Kenyan Estate -> Parent City mapping & Duplicate Town Canonicalization
+const KENYA_ESTATE_PARENT_TOWN = {
+  // Nairobi estates
+  'westlands': 'Nairobi',
+  'kilimani': 'Nairobi',
+  'karen': 'Nairobi',
+  'kasarani': 'Nairobi',
+  'embakasi': 'Nairobi',
+  'langata': 'Nairobi',
+  'kileleshwa': 'Nairobi',
+  'lavington': 'Nairobi',
+  'runda': 'Nairobi',
+  'gigiri': 'Nairobi',
+  'south b': 'Nairobi',
+  'south c': 'Nairobi',
+  'eastleigh': 'Nairobi',
+  'donholm': 'Nairobi',
+  'buruburu': 'Nairobi',
+  'umoja': 'Nairobi',
+  'roysambu': 'Nairobi',
+  'kahawa': 'Nairobi',
+  'kahawa west': 'Nairobi',
+  'utawala': 'Nairobi',
+  'upper hill': 'Nairobi',
+  'parklands': 'Nairobi',
+  'kawangware': 'Nairobi',
+  'kibera': 'Nairobi',
+  'zimmerman': 'Nairobi',
+  // Mombasa estates
+  'nyali': 'Mombasa',
+  'bamburi': 'Mombasa',
+  'shanzu': 'Mombasa',
+  'likoni': 'Mombasa',
+  'changamwe': 'Mombasa',
+  'kisauni': 'Mombasa',
+  'tudor': 'Mombasa',
+  'mvita': 'Mombasa',
+  'kongowea': 'Mombasa',
+  'jomvu': 'Mombasa',
+  // Kisumu estates
+  'kondele': 'Kisumu',
+  'milimani': 'Kisumu',
+  // Lamu settlements
+  'shela': 'Lamu'
+};
+
+const DUPLICATE_TOWN_CANONICAL = {
+  'hindi town': 'Hindi',
+  'hindi lamu': 'Hindi',
+  'hindi, lamu': 'Hindi',
+  'hidi': 'Hindi',
+  'lamu town': 'Lamu',
+  'lamu island': 'Lamu',
+  'diani beach': 'Diani',
+  'homabay': 'Homa Bay',
+  'muranga': "Murang'a",
+  'kiambutown': 'Kiambu',
+  'nairobi cbd': 'Nairobi',
+  'nairobi town': 'Nairobi',
+  'mombasa cbd': 'Mombasa',
+  'mombasa town': 'Mombasa',
+  'nakuru town': 'Nakuru',
+  'kisumu town': 'Kisumu',
+  'eldoret town': 'Eldoret',
+  'thika town': 'Thika',
+  'rongai': 'Ongata Rongai',
+  'ongata rongai': 'Ongata Rongai'
+};
+
+function toTitleLocation(str) {
+  return String(str || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function normalizeKenyaLocation(rawLocation, rawCounty = '', rawSubCounty = '') {
+  let cleaned = String(rawLocation || '')
+    .replace(/[,]+\s*kenya\s*$/i, '')
+    .replace(/[,]+\s*(nairobi|mombasa|lamu|kisumu|nakuru|kiambu|kilifi|kwale)\s*(county)?\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (isHindiLocation(cleaned)) {
+    return {
+      townDisplay: 'Hindi',
+      townSlug: 'hindi',
+      parentTownDisplay: 'Hindi',
+      parentTownSlug: 'hindi',
+      isEstate: false,
+      county: 'Lamu County',
+      subCounty: String(rawSubCounty || '').trim(),
+      searchAliases: ['hindi', 'lamu', 'lamu county', 'hindi town', 'mokowe']
+    };
+  }
+
+  const lower = cleaned.toLowerCase();
+  const canonicalTown = DUPLICATE_TOWN_CANONICAL[lower] || toTitleLocation(cleaned);
+  const canonicalLower = canonicalTown.toLowerCase();
+  const townSlug = slugifyTownKey(canonicalTown);
+
+  const parentTown = KENYA_ESTATE_PARENT_TOWN[canonicalLower] || '';
+  const isEstate = Boolean(parentTown);
+  const parentTownDisplay = parentTown || canonicalTown;
+  const parentTownSlug = slugifyTownKey(parentTownDisplay);
+  const county = String(lookupKenyaCounty(canonicalTown) || rawCounty || lookupKenyaCounty(parentTownDisplay) || '').trim();
+
+  const aliases = new Set([townSlug, canonicalLower, parentTownSlug, parentTownDisplay.toLowerCase()]);
+  if (county) aliases.add(county.toLowerCase());
+
+  return {
+    townDisplay: canonicalTown,
+    townSlug,
+    parentTownDisplay,
+    parentTownSlug,
+    isEstate,
+    county,
+    subCounty: String(rawSubCounty || '').trim(),
+    searchAliases: Array.from(aliases).filter(Boolean)
+  };
+}
+
 module.exports = {
   KENYA_TOWN_COUNTY_MAP,
   KENYA_TOWN_CENTER_COORDS,
+  KENYA_ESTATE_PARENT_TOWN,
+  DUPLICATE_TOWN_CANONICAL,
   isHindiLocation,
   lookupKenyaCounty,
   lookupKenyaTownCenter,
   resolveKenyaTownCenterAsync,
+  normalizeKenyaLocation,
   isWithinKenyaBounds,
   parseGoogleMapsUrl,
   resolveGoogleMapUrl,

@@ -34,9 +34,9 @@ function getAdminStandingSummary(listing) {
     const trialMs = new Date(listing.trialEndsAt).getTime();
     const dateStr = new Date(listing.trialEndsAt).toLocaleDateString('en-KE');
     if (Number.isFinite(trialMs) && nowMs > trialMs) {
-      return { label: `🔒 14-Day Trial Expired (${dateStr})`, color: '#b91c1c', bg: '#fee2e2', isLocked: true };
+      return { label: `🔒 45-Day Trial Expired (${dateStr})`, color: '#b91c1c', bg: '#fee2e2', isLocked: true };
     }
-    return { label: `⏳ Active 14-Day Trial (ends ${dateStr})`, color: '#b45309', bg: '#fef3c7', isLocked: false };
+    return { label: `⏳ Active 45-Day Trial (ends ${dateStr})`, color: '#b45309', bg: '#fef3c7', isLocked: false };
   }
 
   return { label: '✅ Claimed & Open', color: '#15803d', bg: '#dcfce7', isLocked: false };
@@ -156,7 +156,7 @@ function whatsappListingFromForm(directorySlug, listingId) {
 
   const msg = isVerified
     ? `Habari! Reaching out from Kedirectory regarding ${bizName}.`
-    : `Habari! Your business "${bizName}" is live on Kedirectory. Claim your page free for 14 days here: ${claimLink}`;
+    : `Habari! Your business "${bizName}" is live on Kedirectory. Claim your page free for 45 days here: ${claimLink}`;
 
   if (typeof openCustomWhatsApp === 'function') {
     openCustomWhatsApp(targetPhone, msg);
@@ -389,6 +389,12 @@ async function showListingForm(directorySlug, listingId) {
         <textarea id="blogBody" style="min-height:200px;">${escapeListingHtml(existingListing?.blog?.body || '')}</textarea>
       </div>
 
+      <div style="margin-top:1.25rem; padding:0.75rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.65rem;">
+        <label style="display:inline-flex; align-items:center; gap:0.45rem; font-size:0.86rem; font-weight:600; color:#334155; margin:0; cursor:pointer;">
+          <input type="checkbox" id="listingKeepExactSpelling"> Keep my exact spelling (skip auto-correction)
+        </label>
+        <button type="button" class="btn-secondary" style="width:auto; background:#eff6ff; color:#1d4ed8; border-color:#93c5fd;" onclick="proofreadListingForm(this)">✨ Proofread (Kenyan-Safe)</button>
+      </div>
       <div style="display:flex; gap:1rem; margin-top:1rem; flex-wrap:wrap;">
         <button class="btn-secondary" onclick="goBackView()">Cancel</button>
         <button class="btn-primary" id="saveListingBtn" onclick="saveListing('${escapeListingHtml(directorySlug)}', '${escapeListingHtml(listingId || '')}')">Save Listing</button>
@@ -409,6 +415,12 @@ async function showListingForm(directorySlug, listingId) {
   window._existingOwnerUid = existingListing?.ownerUid || null;
   window._existingCoOwnerUids = existingListing?.coOwnerUids || [];
   window._existingListing = existingListing ? JSON.parse(JSON.stringify(existingListing)) : null;
+  window._listingProofBaseline = {
+    name: existingListing?.name || '',
+    summary: existingListing?.summary || '',
+    directions: existingListing?.directions || '',
+    hours: existingListing?.hours || existingListing?.openingHours || ''
+  };
 
   // Load owner wallet & booking form preview asynchronously
   if (existingListing?.ownerUid) {
@@ -933,3 +945,22 @@ function deleteListing(directorySlug, listingId) {
     editDirectory(directorySlug);
   });
 }
+
+function proofreadListingForm(btnEl) {
+  if (typeof runKenyanProofreadForFields !== 'function') {
+    alert('Proofread helper not loaded. Refresh the page.');
+    return;
+  }
+  runKenyanProofreadForFields({
+    specs: [
+      { key: 'name', id: 'listingName', mode: 'title' },
+      { key: 'summary', id: 'listingSummary', mode: 'prose' },
+      { key: 'directions', id: 'listingDirections', mode: 'prose' },
+      { key: 'hours', id: 'listingHours', mode: 'prose' }
+    ],
+    keepExactCheckboxId: 'listingKeepExactSpelling',
+    btnEl,
+    baseline: window._listingProofBaseline || null
+  });
+}
+window.proofreadListingForm = proofreadListingForm;

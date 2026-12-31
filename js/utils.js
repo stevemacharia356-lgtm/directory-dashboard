@@ -488,8 +488,143 @@ document.addEventListener('DOMContentLoaded', function() {
   updateBackButtonVisibility();
 });
 
+// =========================================================================
+// KENYAN-AWARE AI PROOFREADING + "KEEP MY EXACT SPELLING" OVERRIDE
+// =========================================================================
+let _proofreadApplyState = null;
+
+function ensureKenyanProofreadModalInDOM() {
+  if (document.getElementById('kenyanProofreadModal')) return;
+  const div = document.createElement('div');
+  div.id = 'kenyanProofreadModal';
+  div.style.cssText = 'display:none; position:fixed; inset:0; background:rgba(15,23,42,0.65); z-index:10050; align-items:center; justify-content:center; padding:1rem;';
+  div.innerHTML = `
+    <div style="background:white; border-radius:12px; max-width:580px; width:100%; max-height:85vh; overflow-y:auto; padding:1.35rem; box-shadow:0 20px 40px rgba(0,0,0,0.25);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem;">
+        <h3 style="margin:0; color:#0f172a;">✨ Kenyan-Safe Proofread Review</h3>
+        <button type="button" class="btn-secondary" style="width:auto; padding:0.25rem 0.55rem;" onclick="closeKenyanProofreadModal()">✕</button>
+      </div>
+      <p style="margin:0 0 0.85rem 0; font-size:0.86rem; color:#475569;">
+        Swahili/Kenyan terms, brand casing, prices, phone numbers, and URLs are protected. Choose what to apply:
+      </p>
+      <div id="kenyanProofreadIssuesList" style="display:flex; flex-direction:column; gap:0.65rem; margin-bottom:1rem;"></div>
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap; justify-content:flex-end;">
+        <button type="button" class="btn-secondary" style="width:auto;" onclick="keepExactSpellingFromModal()">Keep My Exact Spelling</button>
+        <button type="button" class="btn-primary" style="width:auto;" onclick="applyKenyanProofreadChoices()">✅ Apply Checked Fixes</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(div);
+}
+
+function closeKenyanProofreadModal() {
+  const modal = document.getElementById('kenyanProofreadModal');
+  if (modal) modal.style.display = 'none';
+  _proofreadApplyState = null;
+}
+
+function keepExactSpellingFromModal() {
+  if (_proofreadApplyState && _proofreadApplyState.keepExactCheckboxId) {
+    const cb = document.getElementById(_proofreadApplyState.keepExactCheckboxId);
+    if (cb) cb.checked = true;
+  }
+  closeKenyanProofreadModal();
+}
+
+function applyKenyanProofreadChoices() {
+  if (!_proofreadApplyState) return closeKenyanProofreadModal();
+  const { fieldMap, issues } = _proofreadApplyState;
+  issues.forEach((iss, idx) => {
+    const chk = document.getElementById('kpFixChk_' + idx);
+    if (chk && chk.checked) {
+      const el = document.getElementById(fieldMap[iss.field]);
+      if (el) el.value = iss.corrected;
+    }
+  });
+  closeKenyanProofreadModal();
+}
+
+async function runKenyanProofreadForFields({ specs = [], keepExactCheckboxId = '', btnEl = null, baseline = null }) {
+  if (keepExactCheckboxId && document.getElementById(keepExactCheckboxId)?.checked) {
+    alert('"Keep my exact spelling" is checked — no changes will be made.');
+    return;
+  }
+  const fields = {};
+  const modeMap = {};
+  const fieldMap = {};
+  const changedKeys = [];
+
+  specs.forEach(s => {
+    const el = document.getElementById(s.id);
+    if (!el) return;
+    const val = String(el.value || '');
+    if (!val.trim()) return;
+    fields[s.key] = val;
+    modeMap[s.key] = s.mode || 'prose';
+    fieldMap[s.key] = s.id;
+    if (!baseline || baseline[s.key] !== val) {
+      changedKeys.push(s.key);
+    }
+  });
+
+  if (Object.keys(fields).length === 0) {
+    alert('Enter text in at least one field first.');
+    return;
+  }
+  if (baseline && changedKeys.length === 0) {
+    alert('✓ No changed text fields to proofread.');
+    return;
+  }
+
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Checking...'; }
+
+  try {
+    const fn = functions.httpsCallable('proofreadKenyanText');
+    const res = await fn({
+      fields,
+      modeMap,
+      changedKeys: changedKeys.length ? changedKeys : null,
+      keepExactSpelling: false
+    });
+    const d = res.data || {};
+    const issues = Array.isArray(d.issues) ? d.issues : [];
+    if (!d.hasIssues || issues.length === 0) {
+      alert('✓ Everything looks clean and Kenyan-ready! No typos found.');
+      return;
+    }
+
+    ensureKenyanProofreadModalInDOM();
+    _proofreadApplyState = { fieldMap, issues, keepExactCheckboxId };
+    const listEl = document.getElementById('kenyanProofreadIssuesList');
+    if (listEl) {
+      listEl.innerHTML = issues.map((iss, idx) => `
+        <label style="display:block; border:1px solid #e2e8f0; border-radius:8px; padding:0.65rem; background:#f8fafc; cursor:pointer;">
+          <div style="display:flex; align-items:center; gap:0.45rem; margin-bottom:0.35rem;">
+            <input type="checkbox" id="kpFixChk_${idx}" checked>
+            <strong style="text-transform:capitalize;">${escapeHtml(iss.field)}</strong>
+            <span style="font-size:0.75rem; background:#e0f2fe; color:#0369a1; padding:1px 6px; border-radius:999px;">${escapeHtml(iss.type || 'typo')}</span>
+          </div>
+          <div style="font-size:0.82rem; color:#991b1b; background:#fef2f2; padding:0.35rem 0.5rem; border-radius:4px; margin-bottom:0.3rem; white-space:pre-wrap;">Before: ${escapeHtml(iss.original)}</div>
+          <div style="font-size:0.82rem; color:#166534; background:#f0fdf4; padding:0.35rem 0.5rem; border-radius:4px; white-space:pre-wrap;">Suggested: ${escapeHtml(iss.corrected)}</div>
+        </label>
+      `).join('');
+    }
+    const modal = document.getElementById('kenyanProofreadModal');
+    if (modal) modal.style.display = 'flex';
+  } catch (err) {
+    alert('Proofread check skipped: ' + err.message);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
 // Expose globals
 window.escapeHtml = escapeHtml;
+window.runKenyanProofreadForFields = runKenyanProofreadForFields;
+window.closeKenyanProofreadModal = closeKenyanProofreadModal;
+window.keepExactSpellingFromModal = keepExactSpellingFromModal;
+window.applyKenyanProofreadChoices = applyKenyanProofreadChoices;
 window.lookupKenyaCounty = lookupKenyaCounty;
 window.normalizePhoneForWhatsApp = normalizePhoneForWhatsApp;
 window.openCustomWhatsApp = openCustomWhatsApp;

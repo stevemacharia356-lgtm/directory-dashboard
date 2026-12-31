@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { FieldValue } = require('firebase-admin/firestore');
+const { normalizeKenyaLocation } = require('./utils-geo');
 
 const BASE_URL = 'https://kedirectory.co.ke';
 const EMBEDDING_MODEL = 'gemini-embedding-001';
@@ -165,16 +166,20 @@ function inferCommerceModeQuick(explicitMode, nicheSlug, nicheDisplay) {
 }
 
 function extractLocationMetadata(locationDisplay, county, subCounty) {
-  const loc = String(locationDisplay || '').trim();
-  const locSlug = slugify(loc);
-  const aliases = new Set(normalizeTextTokens(`${loc} ${county || ''} ${subCounty || ''}`));
+  const rawLoc = String(locationDisplay || '').trim();
+  const norm = normalizeKenyaLocation(rawLoc, county, subCounty);
+  const loc = norm.townDisplay || rawLoc;
+  const locSlug = norm.townSlug || slugify(loc);
+  const aliases = new Set(normalizeTextTokens(`${loc} ${norm.parentTownDisplay || ''} ${norm.county || ''} ${subCounty || ''}`));
+
+  (norm.searchAliases || []).forEach(a => normalizeTextTokens(a).forEach(t => aliases.add(t)));
 
   if (hasHindiLocation(loc)) {
     LOCATION_ALIASES.hindi.forEach(a => normalizeTextTokens(a).forEach(t => aliases.add(t)));
   }
 
   for (const [key, list] of Object.entries(LOCATION_ALIASES)) {
-    if (locSlug === key || aliases.has(key)) {
+    if (locSlug === key || norm.parentTownSlug === key || aliases.has(key)) {
       list.forEach(a => normalizeTextTokens(a).forEach(t => aliases.add(t)));
     }
   }
@@ -182,9 +187,57 @@ function extractLocationMetadata(locationDisplay, county, subCounty) {
   return {
     locationDisplay: loc,
     locationSlug: locSlug,
-    county: String(county || (hasHindiLocation(loc) ? 'Lamu County' : '')).trim(),
+    parentTownSlug: norm.parentTownSlug || locSlug,
+    county: String(norm.county || county || (hasHindiLocation(loc) ? 'Lamu County' : '')).trim(),
     locationAliases: Array.from(aliases)
   };
+}
+
+function selectRelevantOverviewEntries(list = [], queryText = '', limit = 160) {
+  const arr = Array.isArray(list) ? list : [];
+  if (arr.length <= limit) return arr;
+  const tokens = new Set(normalizeTextTokens(queryText));
+  const matched = [];
+  const rest = [];
+  for (const item of arr) {
+    const hay = normalizeTextTokens(`${item.name || ''} ${item.slug || ''} ${item.county || ''} ${item.parentTownSlug || ''}`);
+    if (hay.some(t => tokens.has(t))) matched.push(item);
+    else rest.push(item);
+  }
+  return [...matched, ...rest].slice(0, limit);
+}
+
+function findMatchingOverviewLinks(overview, rewritten, rawQuestion) {
+  const qTokens = new Set(normalizeTextTokens(`${rawQuestion || ''} ${rewritten?.standaloneQuery || ''}`));
+  const locTarget = rewritten?.location || '';
+  const nicheTarget = rewritten?.niche || '';
+  const dirLinks = Array.isArray(overview?.directoryLinks) ? overview.directoryLinks : [];
+  const bizLinks = Array.isArray(overview?.businessLinks) ? overview.businessLinks : [];
+
+  const scoreLink = (item, isBiz) => {
+    let s = 0;
+    if (locTarget && (item.locationSlug === locTarget || item.parentTownSlug === locTarget)) s += 5;
+    if (nicheTarget && item.nicheSlug === nicheTarget) s += 5;
+    const hay = normalizeTextTokens(`${item.name || ''} ${item.niche || ''} ${item.location || ''}`);
+    hay.forEach(t => { if (qTokens.has(t)) s += 2; });
+    return { item, s, isBiz };
+  };
+
+  const matchedDirs = dirLinks
+    .map(d => scoreLink(d, false))
+    .filter(x => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 25)
+    .map(x => `- ${x.item.niche} in ${x.item.location} (${x.item.count}): ${BASE_URL}${x.item.url}`);
+
+  const matchedBiz = bizLinks
+    .map(b => scoreLink(b, true))
+    .filter(x => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 25)
+    .map(x => `- ${x.item.name} (${x.item.niche} in ${x.item.location}): ${BASE_URL}${x.item.url}`);
+
+  return [...matchedDirs, ...matchedBiz].join('\n');
 }
 
 function extractPriceBounds(listing) {
@@ -708,6 +761,7 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
         nicheDisplay,
         locationSlug: locMeta.locationSlug,
         locationDisplay: locMeta.locationDisplay,
+        parentTownSlug: locMeta.parentTownSlug,
         county: locMeta.county,
         locationAliases: locMeta.locationAliases,
         minPriceKES,
@@ -1030,18 +1084,18 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
     const topDirLines = [...directoryLinks]
       .sort((a, b) => b.count - a.count || a.niche.localeCompare(b.niche))
-      .slice(0, 100)
+      .slice(0, 120)
       .map(d => `- ${d.niche} in ${d.location} (${d.count}): ${BASE_URL}${d.url}`);
 
     const standaloneLines = [...businessLinks]
       .sort((a, b) => a.location.localeCompare(b.location) || a.name.localeCompare(b.name))
-      .slice(0, 100)
+      .slice(0, 120)
       .map(b => `- ${b.name} (${b.niche} in ${b.location}): ${BASE_URL}${b.url}`);
 
     const compactPromptSummary = [
       `Kedirectory Coverage: ${totalListings} directory listings across ${directoryLinks.length} directories + ${totalBusinesses} standalone business pages.`,
-      `Towns covered (${locations.length}): ${locations.slice(0, 60).map(l => `${l.name} (${l.count})`).join(', ')}`,
-      `Categories covered (${niches.length}): ${niches.slice(0, 80).map(n => `${n.name} (${n.count})`).join(', ')}`,
+      `Towns covered (${locations.length}): ${locations.map(l => `${l.name} (${l.count})`).join(', ')}`,
+      `Categories covered (${niches.length}): ${niches.map(n => `${n.name} (${n.count})`).join(', ')}`,
       topDirLines.length ? `Active Directories:\n${topDirLines.join('\n')}` : '',
       standaloneLines.length ? `Standalone Business Pages:\n${standaloneLines.join('\n')}` : ''
     ].filter(Boolean).join('\n');
@@ -1052,8 +1106,8 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
       totalDirectories: directoryLinks.length,
       locations,
       niches,
-      directoryLinks: directoryLinks.slice(0, 200),
-      businessLinks: businessLinks.slice(0, 200),
+      directoryLinks: directoryLinks.slice(0, 500),
+      businessLinks: businessLinks.slice(0, 500),
       compactPromptSummary,
       lastUpdated: new Date().toISOString()
     };
@@ -1297,8 +1351,11 @@ module.exports = function createHybridSearchModule({ functions, admin, isListing
 
   async function rewriteUserQuery(question, history, overview) {
     const fallback = localFallbackRewrite(question, history, overview);
-    const knownLocations = (overview?.locations || []).slice(0, 60).map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
-    const knownNiches = (overview?.niches || []).slice(0, 80).map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
+    const combinedContextText = `${question} ${historyLines}`;
+    const knownLocations = selectRelevantOverviewEntries(overview?.locations || [], combinedContextText, 180)
+      .map(l => `${l.name} [slug:${l.slug}, count:${l.count}]`).join(', ');
+    const knownNiches = selectRelevantOverviewEntries(overview?.niches || [], combinedContextText, 180)
+      .map(n => `${n.name} [slug:${n.slug}, count:${n.count}]`).join(', ');
 
     const historyLines = Array.isArray(history) && history.length > 0
       ? history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${String(m.text || '').slice(0, 250)}`).join('\n')
@@ -1386,11 +1443,13 @@ Return ONLY valid JSON:
     const historyText = history.length > 0
       ? 'PREVIOUS CONVERSATION:\n' + history.map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.text}`).join('\n') + '\n\n'
       : '';
+    const extraMatchedLinks = findMatchingOverviewLinks(overview, rewritten, question);
 
     const prompt = `You are the Kedirectory Global Assistant, a warm, human-like Kenyan concierge.
 ${historyText}
 KEDIRECTORY COVERAGE MAP (ACTUAL ACTIVE DATA — DO NOT INVENT TOWNS, CATEGORIES, OR URLS NOT LISTED HERE):
 ${overview.compactPromptSummary || ''}
+${extraMatchedLinks ? `\nQUERY-MATCHED PAGES:\n${extraMatchedLinks}` : ''}
 
 VISITOR MESSAGE: "${question}"
 DETECTED INTENT: "${rewritten.intentType}" (${rewritten.standaloneQuery})

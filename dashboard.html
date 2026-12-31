@@ -798,13 +798,22 @@
       currentView = initialHash;
       viewHistory = [initialHash];
       setActiveNav(initialHash);
-      renderView(initialHash);
       history.replaceState({ view: initialHash }, '', '#' + initialHash);
       updateBackButton();
+
+      let initialViewRendered = false;
+      const contentEl = document.getElementById('content');
+      if (contentEl && !contentEl.innerHTML.trim() && navigator.onLine) {
+        contentEl.innerHTML = '<div class="card"><p style="color:#64748b;margin:0;">Restoring admin session...</p></div>';
+      }
 
       if (typeof firebase !== 'undefined' && firebase.auth) {
         firebase.auth().onAuthStateChanged((user) => {
           if (user) {
+            if (!initialViewRendered) {
+              initialViewRendered = true;
+              renderView(currentView);
+            }
             loadAdminNotifications(false);
             if (!alertPollTimer) {
               alertPollTimer = setInterval(() => {
@@ -818,6 +827,8 @@
             alertPollTimer = null;
           }
         });
+      } else {
+        renderView(currentView);
       }
     });
   </script>
