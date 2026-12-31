@@ -2558,3 +2558,11 @@ const cashbookModule = require('./cashbook')({
   admin
 });
 Object.assign(exports, cashbookModule.exports);
+
+const reviewsModule = require('./reviews')({
+  functions,
+  admin,
+  isAdmin,
+  markBuildDirty
+});
+Object.assign(exports, reviewsModule.exports);

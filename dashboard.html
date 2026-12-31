@@ -292,6 +292,7 @@
       <button id="navClaims" onclick="navigateTo('claims')">Claims</button>
       <button id="navPayments" onclick="navigateTo('payments')">Payments</button>
       <button id="navBookings" onclick="navigateTo('bookings')">Bookings</button>
+      <button id="navReviews" onclick="navigateTo('reviews')">Reviews</button>
       <button id="navWallets" onclick="navigateTo('wallets')">SMS Wallets</button>
       <button id="navWorkers" onclick="navigateTo('workers')">Workers</button>
       <button id="navAnalytics" onclick="navigateTo('analytics')">📊 Analytics</button>
@@ -362,6 +363,7 @@
   <script src="js/payments.js"></script>
   <script src="js/wallet.js"></script>
   <script src="js/bookings.js"></script>
+  <script src="js/reviews.js"></script>
   <script src="js/workers.js"></script>
   <script src="js/analytics.js"></script>
   <script src="js/pwa.js"></script>
@@ -397,6 +399,7 @@
         claims: 'navClaims',
         payments: 'navPayments',
         bookings: 'navBookings',
+        reviews: 'navReviews',
         wallets: 'navWallets',
         workers: 'navWorkers',
         analytics: 'navAnalytics',
@@ -418,7 +421,7 @@
       const raw = String(tab || '').trim().toLowerCase();
       if (raw === 'wallet') return 'wallets';
       if (raw === 'overview') return 'directories';
-      if (['directories', 'business', 'claims', 'payments', 'bookings', 'wallets', 'workers', 'analytics', 'build'].includes(raw)) {
+      if (['directories', 'business', 'claims', 'payments', 'bookings', 'reviews', 'wallets', 'workers', 'analytics', 'build'].includes(raw)) {
         return raw;
       }
       return 'directories';
@@ -430,6 +433,7 @@
       else if (view === 'claims') loadClaimsList();
       else if (view === 'payments') loadPaymentsList();
       else if (view === 'bookings') loadBookingsTab();
+      else if (view === 'reviews' && typeof loadReviewsTab === 'function') loadReviewsTab();
       else if (view === 'wallets') loadWalletsTab();
       else if (view === 'workers' && typeof loadWorkersTab === 'function') loadWorkersTab();
       else if (view === 'analytics' && typeof loadAnalyticsTab === 'function') loadAnalyticsTab();

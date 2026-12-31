@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ke-admin-shell-v1';
+const CACHE_NAME = 'ke-admin-shell-v2';
 
 const APP_SHELL_ASSETS = [
   '/',
@@ -19,6 +19,7 @@ const APP_SHELL_ASSETS = [
   '/js/payments.js',
   '/js/wallet.js',
   '/js/bookings.js',
+  '/js/reviews.js',
   '/js/workers.js',
   '/js/analytics.js',
   '/manifest.webmanifest',

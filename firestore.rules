@@ -248,5 +248,13 @@ service cloud.firestore {
     match /ownerCashbook/{entryId} {
       allow read, write: if false;
     }
+
+    // =========================================================================
+    // CUSTOMER REVIEWS & RATINGS (PHASE 4A — 100% SERVER-ONLY VIA FUNCTIONS)
+    // =========================================================================
+
+    match /reviews/{reviewId} {
+      allow read, write: if false;
+    }
   }
 }
