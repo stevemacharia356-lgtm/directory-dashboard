@@ -53,26 +53,43 @@ function fileToBase64(file) {
   });
 }
 
-// Simple direct image upload with compression
-function uploadImage(file, storagePath) {
-  return new Promise((resolve, reject) => {
-    // Compress first — max 800px width, 70% quality
-    compressImage(file, 800, 0.7).then(compressedBlob => {
-      const uploadTask = storage.ref(storagePath).put(compressedBlob);
-      
-      uploadTask.on('state_changed',
-        (snapshot) => {
-          const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-          console.log('Upload: ' + progress.toFixed(0) + '%');
-        },
-        (error) => { reject(error); },
-        async () => {
-          const url = await uploadTask.snapshot.ref.getDownloadURL();
-          resolve(url);
-        }
-      );
-    }).catch(error => { reject(error); });
+// Parse legacy Storage path into dedicated kedirectory-images upload metadata
+function parseImageUploadMeta(storagePath) {
+  const parts = String(storagePath || '').split('/').filter(Boolean);
+  if (parts[0] === 'directories' && parts.length >= 4) {
+    return { directoryId: parts[1], listingId: parts[2], businessId: null, category: 'cover' };
+  }
+  if (parts[0] === 'directories' && parts.length >= 2) {
+    return { directoryId: parts[1], listingId: 'hero', businessId: null, category: 'hero' };
+  }
+  if (parts[0] === 'businesses' && parts.length >= 2) {
+    return { directoryId: '__business__', listingId: null, businessId: parts[1], category: 'hero' };
+  }
+  if (parts[0] === 'business-galleries') {
+    return { directoryId: '__business__', listingId: null, businessId: 'gallery', category: 'gallery' };
+  }
+  return { directoryId: '__business__', listingId: null, businessId: 'admin-upload', category: 'photo' };
+}
+
+// Upload via uploadGalleryPhotoToImages (1400px WebP -> kedirectory-images bucket)
+async function uploadImage(file, storagePath) {
+  const compressedBlob = await compressImage(file, 1400, 0.86);
+  const payload = await fileToBase64(compressedBlob);
+  const meta = parseImageUploadMeta(storagePath);
+  const fn = (typeof functions !== "undefined" && functions) ? functions.httpsCallable('uploadGalleryPhotoToImages') : firebase.functions().httpsCallable('uploadGalleryPhotoToImages');
+  const res = await fn({
+    directoryId: meta.directoryId,
+    listingId: meta.listingId,
+    businessId: meta.businessId,
+    category: meta.category,
+    imageBase64: payload.base64,
+    businessName: meta.businessId || meta.listingId || meta.directoryId || "Admin Upload",
+    niche: "Kenya Business"
   });
+  if (!res || !res.data || !res.data.url) {
+    throw new Error("Image upload failed — no URL returned.");
+  }
+  return res.data.url;
 }
 
 function showProcessingIndicator(containerId) {
