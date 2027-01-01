@@ -321,15 +321,26 @@ async function generateHeroAlt() {
   }
 }
 
+function cleanDirSlugPart(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function buildCleanDirectorySlug(niche, category, location) {
+  return [cleanDirSlugPart(niche), cleanDirSlugPart(category), cleanDirSlugPart(location)]
+    .filter(Boolean)
+    .join('-');
+}
+
 function updateSlugPreview() {
   const niche = document.getElementById('nicheType').value;
   const location = document.getElementById('locationName').value;
-  const category = document.getElementById('categoryTag').value.trim();
-  const nicheSlug = niche.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-  let slugParts = [nicheSlug];
-  if (category) slugParts.push(category.toLowerCase().replace(/\s+/g, '-'));
-  slugParts.push(location.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''));
-  document.getElementById('directorySlug').value = slugParts.join('-');
+  const category = document.getElementById('categoryTag').value;
+  document.getElementById('directorySlug').value = buildCleanDirectorySlug(niche, category, location);
 }
 
 async function saveDirectory(status) {
@@ -346,20 +357,21 @@ async function saveDirectory(status) {
     const subCounty = document.getElementById('locationSubCounty') ? document.getElementById('locationSubCounty').value.trim() : '';
     const categoryTag = document.getElementById('categoryTag').value.trim();
     const locationDescription = document.getElementById('locationDescription').value.trim();
-    const slug = document.getElementById('directorySlug').value;
+    const slug = buildCleanDirectorySlug(nicheType, categoryTag, locationName);
     const heroAlt = document.getElementById('heroImageAlt').value.trim();
     const heroFile = document.getElementById('heroImageFile').files[0];
 
-    if (!nicheType || !locationName) { console.warn('Niche and location required'); if (btnDraft) { btnDraft.disabled = false; btnDraft.textContent = 'Save as Draft'; } if (btnPublish) { btnPublish.disabled = false; btnPublish.textContent = 'Save & Publish'; } return; }
+    if (!nicheType || !locationName || !slug) { alert('Please enter a valid Business Type and Location Name.'); if (btnDraft) { btnDraft.disabled = false; btnDraft.textContent = 'Save as Draft'; } if (btnPublish) { btnPublish.disabled = false; btnPublish.textContent = 'Save & Publish'; } return; }
 
-    const nicheSlug = nicheType.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+    const nicheSlug = cleanDirSlugPart(nicheType);
+    const locationSlugClean = cleanDirSlugPart(locationName);
     const nicheDisplay = nicheType.charAt(0).toUpperCase() + nicheType.slice(1);
     const docRef = db.collection('directories').doc(slug);
     const now = new Date().toISOString();
 
     const data = {
       directory: slug, nicheSlug: nicheSlug, nicheDisplay: nicheDisplay,
-      location: locationName.toLowerCase().replace(/\s+/g, '-'), locationDisplay: locationName,
+      location: locationSlugClean, locationDisplay: locationName,
       county: county, subCounty: subCounty,
       categoryTag: categoryTag, locationDescription: locationDescription,
       heroImage: '', heroImageAlt: heroAlt, heroImageStatus: 'pending',
@@ -401,7 +413,7 @@ function editDirectory(slug) {
       const posDisplay = listing.directoryPosition || (idx + 1);
       const priceDisplay = (Number(listing.annualPriceKES) >= 0 && listing.annualPriceKES !== undefined && listing.annualPriceKES !== null)
         ? Number(listing.annualPriceKES)
-        : 5000;
+        : 2000;
       const claimBadge = listing.verified
         ? '<span style="background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600;">Claimed</span>'
         : '<span style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:600;">Unclaimed</span>';
@@ -448,7 +460,7 @@ async function quickUpdateListingPrice(directorySlug, listingId) {
     const target = listings.find(l => l.id === listingId || l.slug === listingId);
     if (!target) return alert('Listing not found.');
 
-    const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 5000;
+    const currentPrice = (target.annualPriceKES !== undefined && target.annualPriceKES !== null) ? target.annualPriceKES : 2000;
     const raw = prompt(`Set Annual Subscription Price (KES) for "${target.name}"\n(Used for Owner payments — never shown to public visitors):`, String(currentPrice));
     if (raw === null) return;
 
@@ -618,9 +630,13 @@ async function changeDirectoryStatus(slug, newStatus) {
 async function deleteDirectory(slug, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Deleting...'; }
   try {
-    const res = await storage.ref('directories/' + slug).listAll();
-    res.items.forEach(item => item.delete());
-    res.prefixes.forEach(prefix => prefix.listAll().then(r => r.items.forEach(i => i.delete())));
+    try {
+      const res = await storage.ref('directories/' + slug).listAll();
+      res.items.forEach(item => item.delete().catch(() => {}));
+      res.prefixes.forEach(prefix => prefix.listAll().then(r => r.items.forEach(i => i.delete().catch(() => {}))).catch(() => {}));
+    } catch (storageErr) {
+      console.warn('Legacy storage cleanup skipped:', storageErr && storageErr.message ? storageErr.message : storageErr);
+    }
     
     await db.collection('directories').doc(slug).delete();
     await autoRebuildIndex();
